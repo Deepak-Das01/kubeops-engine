@@ -21,4 +21,4 @@ where = ["."]
 include = ["kubeops_installer*"]
 
 [tool.setuptools.package-data]
-kubeops_installer = ["prepare-k8s-node.sh"]
+kubeops_installer = ["prepare-k8s-node.sh", "bootstrap-cluster.sh"]

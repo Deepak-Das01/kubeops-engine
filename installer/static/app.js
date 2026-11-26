@@ -153,7 +153,7 @@
         throw new Error(formatApiError(data));
       }
       showStatus(
-        `Generated ${data.id}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} endpoint=${data.control_plane_endpoint || "-"}`,
+        `Generated ${data.id}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}`,
         true
       );
       downloadLink.href = data.download_url;
@@ -163,7 +163,8 @@
         .join("");
       resultsEl.innerHTML = `
         <p class="hint" style="margin-top:1rem">Files: ${data.files.join(", ")}</p>
-        <p class="hint">Join-info: <code>${data.join_info_url || "n/a"}</code> (keep installer running)</p>
+        <p class="hint">Join-info: <code>${data.join_info_url || "n/a"}</code></p>
+        <p class="hint">Artifacts: <code>${data.artifact_base_url || "n/a"}</code> (keep installer running)</p>
         <div>${urls}</div>
       `;
     } catch (err) {

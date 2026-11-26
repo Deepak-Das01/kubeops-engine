@@ -77,6 +77,7 @@ def render_cluster_env(
         f"KUBEOPS_BOOTSTRAP_TOKEN={token}",
         f"KUBEOPS_CERTIFICATE_KEY={cert_key}",
         "KUBEOPS_CRI_SOCKET=unix:///var/run/crio/crio.sock",
+        f"KUBEOPS_ARTIFACT_BASE={spec.artifact_base_url or ''}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -238,14 +239,16 @@ def _install_hints(spec: ClusterSpec, serve_base: str) -> str:
         f"Auto bootstrap: {spec.auto_bootstrap}",
         f"Control-plane endpoint: {spec.control_plane_endpoint}",
         f"Join-info URL: {spec.join_info_url}",
+        f"Artifact mirror: {spec.artifact_base_url}",
         "",
         "After ISO install + reboot, each node will:",
         "  1) install CRI-O + kubeadm (prepare-k8s-node.service)",
         "  2) primary CP: kubeadm init + CNI, publish join-info",
         "  3) other CPs/workers: poll join-info and kubeadm join",
         "",
-        "Host must keep the Ignition GUI/API up (join-info) and, for HA,",
+        "Host must keep the Ignition GUI/API up (join-info + /artifacts) and, for HA,",
         "HAProxy/VIP listening on control_plane_endpoint (e.g. 192.168.200.5:6443).",
+        "Run once on host before installs: kubeops-ignition artifacts --k8s-version <ver>",
         "",
         "Example kernel args for FCOS live ISO install:",
         "",
@@ -299,6 +302,7 @@ def generate(
         "auto_bootstrap": spec.auto_bootstrap,
         "control_plane_endpoint": spec.control_plane_endpoint,
         "join_info_url": spec.join_info_url,
+        "artifact_base_url": spec.artifact_base_url,
         "bootstrap_token": token if spec.auto_bootstrap else None,
         "certificate_key": cert_key if spec.auto_bootstrap else None,
         "nodes": [n.model_dump() for n in spec.nodes],

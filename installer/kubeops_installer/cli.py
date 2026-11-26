@@ -8,6 +8,7 @@ from pathlib import Path
 import uvicorn
 
 from .generator import DEFAULT_OUTPUT, find_butane, generate, zip_output
+from .mirror import artifact_status, ensure_artifacts
 from .models import ClusterSpec, DEFAULT_POD_CIDR, NodeSpec
 
 
@@ -45,6 +46,13 @@ def cmd_generate(args: argparse.Namespace) -> int:
     join_url = args.join_info_url
     if args.auto_bootstrap and not join_url:
         join_url = f"{args.serve_base.rstrip('/')}/api/cluster/join-info"
+    artifact_url = args.artifact_base
+    if args.auto_bootstrap and not artifact_url:
+        artifact_url = f"{args.serve_base.rstrip('/')}/artifacts"
+
+    if args.auto_bootstrap:
+        print(f"ensuring host artifacts for {args.k8s_version}...")
+        ensure_artifacts(args.k8s_version)
 
     spec = ClusterSpec(
         cni=cni,
@@ -56,6 +64,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         auto_bootstrap=args.auto_bootstrap,
         control_plane_endpoint=args.control_plane_endpoint,
         join_info_url=join_url if args.auto_bootstrap else None,
+        artifact_base_url=artifact_url if args.auto_bootstrap else None,
     )
     butane = find_butane()
     out = generate(
@@ -70,7 +79,20 @@ def cmd_generate(args: argparse.Namespace) -> int:
     if spec.auto_bootstrap:
         print(f"auto-bootstrap: endpoint={spec.control_plane_endpoint}")
         print(f"join-info: {spec.join_info_url}")
+        print(f"artifacts: {spec.artifact_base_url}")
     return 0
+
+
+def cmd_artifacts(args: argparse.Namespace) -> int:
+    ensure_artifacts(args.k8s_version)
+    st = artifact_status(args.k8s_version)
+    print(f"artifacts dir: {st['dir']}")
+    print(f"ready: {st['ready']}")
+    for p in st["present"]:
+        print(f"  ok  {p}")
+    for p in st["missing"]:
+        print(f"  miss {p}")
+    return 0 if st["ready"] else 1
 
 
 def cmd_zip(args: argparse.Namespace) -> int:
@@ -141,7 +163,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="URL for PUT/GET join credentials (default: <serve-base>/api/cluster/join-info)",
     )
+    g.add_argument(
+        "--artifact-base",
+        default=None,
+        help="HTTP base for kube/CNI artifacts (default: <serve-base>/artifacts)",
+    )
     g.set_defaults(func=cmd_generate)
+
+    a = sub.add_parser(
+        "artifacts",
+        help="Download kube/CNI binaries+manifests into installer/artifacts for lab mirror",
+    )
+    a.add_argument("--k8s-version", default="v1.31.4")
+    a.set_defaults(func=cmd_artifacts)
 
     z = sub.add_parser("zip", help="Zip a generate output directory")
     z.add_argument("--dir", required=True)

@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .generator import DEFAULT_OUTPUT, find_butane, generate, zip_output
+from .mirror import ARTIFACTS_DIR, artifact_status, ensure_artifacts
 from .models import ClusterSpec, NodeSpec
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -32,6 +33,7 @@ class GenerateRequest(BaseModel):
     auto_bootstrap: bool = True
     control_plane_endpoint: str | None = None
     join_info_url: str | None = None
+    artifact_base_url: str | None = None
 
 
 class JoinInfo(BaseModel):
@@ -78,7 +80,7 @@ def _save_join_info(data: dict[str, Any]) -> None:
 
 
 def create_app(serve_dir: Path | None = None) -> FastAPI:
-    app = FastAPI(title="KubeOps Engine Ignition Installer", version="0.2.0")
+    app = FastAPI(title="KubeOps Engine Ignition Installer", version="0.3.0")
     state: dict = {"latest_dir": None, "serve_dir": serve_dir}
 
     if STATIC_DIR.is_dir():
@@ -87,6 +89,13 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             StaticFiles(directory=str(STATIC_DIR)),
             name="static",
         )
+
+    ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+    app.mount(
+        "/artifacts",
+        StaticFiles(directory=str(ARTIFACTS_DIR)),
+        name="artifacts",
+    )
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -102,7 +111,16 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             "butane": bool(find_butane()),
             "latest": str(state["latest_dir"]) if state["latest_dir"] else None,
             "join_info": _load_join_info() is not None,
+            "artifacts": artifact_status(),
         }
+
+    @app.post("/api/artifacts/ensure")
+    def api_ensure_artifacts(k8s_version: str = "v1.31.4") -> dict:
+        try:
+            ensure_artifacts(k8s_version)
+            return artifact_status(k8s_version)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(e)) from e
 
     @app.put("/api/cluster/join-info")
     def put_join_info(info: JoinInfo) -> dict:
@@ -132,6 +150,10 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             host = req.serve_host or "HOST"
             serve_base = f"http://{host}:{port}"
             join_url = req.join_info_url or f"{serve_base}/api/cluster/join-info"
+            artifact_url = req.artifact_base_url or f"{serve_base}/artifacts"
+            # Prefetch binaries/manifests so nodes pull from the lab host
+            if req.auto_bootstrap:
+                ensure_artifacts(req.k8s_version)
             spec = ClusterSpec(
                 cni=req.cni,  # type: ignore[arg-type]
                 pod_cidr=req.pod_cidr,
@@ -142,8 +164,8 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 auto_bootstrap=req.auto_bootstrap,
                 control_plane_endpoint=req.control_plane_endpoint,
                 join_info_url=join_url if req.auto_bootstrap else None,
+                artifact_base_url=artifact_url if req.auto_bootstrap else None,
             )
-            # Clear stale join-info so new cluster publishes fresh credentials
             if req.auto_bootstrap and JOIN_INFO_PATH.is_file():
                 JOIN_INFO_PATH.unlink(missing_ok=True)
             out = generate(spec, serve_base=serve_base, butane_bin=butane)
@@ -166,6 +188,8 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 "auto_bootstrap": spec.auto_bootstrap,
                 "control_plane_endpoint": spec.control_plane_endpoint,
                 "join_info_url": spec.join_info_url,
+                "artifact_base_url": spec.artifact_base_url,
+                "artifacts": artifact_status(req.k8s_version),
             }
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=str(e)) from e
@@ -209,6 +233,12 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
 def run() -> None:
     port = _pick_port()
     os.environ["KUBEOPS_PORT"] = str(port)
+    # Warm artifact cache in background-friendly sync call
+    try:
+        ensure_artifacts(os.environ.get("KUBEOPS_K8S_VERSION", "v1.31.4"))
+        print(f"Artifact mirror ready → http://0.0.0.0:{port}/artifacts/")
+    except Exception as e:  # noqa: BLE001
+        print(f"WARNING: artifact prefetch failed: {e}")
     app = create_app()
     print(f"KubeOps Engine Ignition GUI → http://0.0.0.0:{port}/")
     print(f"Ignition URLs after generate → http://<host>:{port}/ign/<hostname>.ign")

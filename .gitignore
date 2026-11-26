@@ -20,6 +20,9 @@ kube/*.conf
 # Generated Ignition runs (contain bootstrap tokens / cert keys)
 installer/output/
 
+# Large downloaded lab mirrors (populate with: kubeops-ignition artifacts)
+installer/artifacts/
+
 # Local caches / host artifacts
 *.qcow2
 *.iso

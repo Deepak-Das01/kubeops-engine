@@ -67,6 +67,8 @@ class ClusterSpec(BaseModel):
     auto_bootstrap: bool = True
     control_plane_endpoint: str | None = None  # host:port VIP / LB
     join_info_url: str | None = None  # PUT/GET join credentials
+    # Host HTTP base for kube binaries / CNI manifests (e.g. http://192.168.200.1:8787/artifacts)
+    artifact_base_url: str | None = None
 
     @field_validator("ssh_keys")
     @classmethod
@@ -125,6 +127,18 @@ class ClusterSpec(BaseModel):
             raise ValueError("join_info_url must start with http:// or https://")
         return v.rstrip("/")
 
+    @field_validator("artifact_base_url")
+    @classmethod
+    def valid_artifact_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if not re.match(r"^https?://", v):
+            raise ValueError("artifact_base_url must start with http:// or https://")
+        return v.rstrip("/")
+
     @model_validator(mode="after")
     def defaults_and_nodes(self) -> ClusterSpec:
         if not self.pod_cidr:
@@ -158,4 +172,10 @@ class ClusterSpec(BaseModel):
                     "auto_bootstrap requires join_info_url "
                     "(installer API, e.g. http://192.168.200.1:8787/api/cluster/join-info)"
                 )
+            # Default artifact mirror next to join-info host when possible
+            if not self.artifact_base_url and self.join_info_url:
+                base = self.join_info_url
+                if base.endswith("/api/cluster/join-info"):
+                    base = base[: -len("/api/cluster/join-info")]
+                self.artifact_base_url = f"{base.rstrip('/')}/artifacts"
         return self

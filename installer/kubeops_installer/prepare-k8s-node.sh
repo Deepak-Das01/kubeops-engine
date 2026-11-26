@@ -1,49 +1,114 @@
 #!/bin/bash
-# Install CRI-O + kubeadm stack on Fedora CoreOS
+# Install CRI-O + kubeadm stack on Fedora CoreOS (KubeOps Engine)
 set -euo pipefail
 MARKER=/var/lib/k8s-node-prepared
+LOG=/var/log/kubeops-prepare.log
+mkdir -p "$(dirname "$LOG")"
+exec >>"$LOG" 2>&1
+echo "=== prepare $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+
 if [ -f "$MARKER" ] && systemctl is-active --quiet crio; then
+  # Keep CRI-O watchdog disabled across boots
+  mkdir -p /etc/systemd/system/crio.service.d
+  cat > /etc/systemd/system/crio.service.d/10-nowatchdog.conf <<'EOF'
+[Service]
+WatchdogSec=0
+EOF
+  systemctl daemon-reload || true
   systemctl enable --now crio kubelet || true
   exit 0
 fi
 
 export PATH=/usr/local/bin:/usr/local/sbin:$PATH
-K8S_VER=v1.31.4
+
+# Optional cluster.env (artifact mirror, version overrides)
+if [ -f /etc/kubeops/cluster.env ]; then
+  # shellcheck disable=SC1091
+  set -a
+  # shellcheck source=/dev/null
+  . /etc/kubeops/cluster.env
+  set +a
+fi
+
+K8S_VER="${KUBEOPS_K8S_VERSION:-v1.31.4}"
+if [ -f /etc/kubeops/k8s-version ]; then
+  K8S_VER="$(tr -d ' \n' </etc/kubeops/k8s-version)"
+fi
 CNI_VER=v1.6.0
 CRICTL_VER=v1.31.1
+ARTIFACT_BASE="${KUBEOPS_ARTIFACT_BASE:-}"
 
 mkdir -p /usr/local/bin /etc/crio/crio.conf.d /etc/cni/net.d /opt/cni/bin \
   /var/lib/kubelet /etc/kubernetes /var/lib/kubelet/volumeplugins /tmp
 
 cd /tmp
 
+curl_retry() {
+  # usage: curl_retry DEST URL [URL2...]
+  local dest="$1"; shift
+  local url
+  local attempt
+  for url in "$@"; do
+    [ -n "$url" ] || continue
+    for attempt in 1 2 3 4 5; do
+      echo "download $dest <- $url (try $attempt)"
+      if curl -fL --connect-timeout 15 --max-time 600 \
+        --retry 3 --retry-delay 2 --retry-all-errors \
+        -o "${dest}.partial" "$url"; then
+        mv -f "${dest}.partial" "$dest"
+        return 0
+      fi
+      rm -f "${dest}.partial"
+      sleep $((attempt * 3))
+    done
+  done
+  return 1
+}
+
+fetch_bin() {
+  local name="$1"
+  local dest="/usr/local/bin/$name"
+  if [ -x "$dest" ]; then
+    return 0
+  fi
+  local urls=()
+  if [ -n "$ARTIFACT_BASE" ]; then
+    urls+=("${ARTIFACT_BASE%/}/${K8S_VER}/${name}")
+  fi
+  urls+=("https://dl.k8s.io/release/${K8S_VER}/bin/linux/amd64/${name}")
+  curl_retry "$dest" "${urls[@]}"
+  chmod +x "$dest"
+}
+
 # Layer CRI-O + conntrack from Fedora (native on FCOS)
 NEED_OSTREE=0
 rpm -q cri-o >/dev/null 2>&1 || NEED_OSTREE=1
 command -v conntrack >/dev/null 2>&1 || NEED_OSTREE=1
 if [ "$NEED_OSTREE" = "1" ]; then
-  # Match Kubernetes minor when possible
   rpm-ostree install -y --apply-live cri-o cri-tools conntrack-tools \
     || { rpm-ostree install -y cri-o cri-tools conntrack-tools; touch /var/lib/k8s-needs-reboot; }
 fi
 
-# If ostree requires reboot, exit; oneshot will re-run after reboot via a helper
 if [ -f /var/lib/k8s-needs-reboot ]; then
   rm -f /var/lib/k8s-needs-reboot
   systemctl reboot
   exit 0
 fi
 
-# CNI plugins (Flannel needs them on host path too)
+# CNI plugins
 if [ ! -x /opt/cni/bin/loopback ]; then
-  curl -fL -o cni.tgz \
-    "https://github.com/containernetworking/plugins/releases/download/${CNI_VER}/cni-plugins-linux-amd64-${CNI_VER}.tgz"
-  tar -C /opt/cni/bin -xzf cni.tgz
-  rm -f cni.tgz
+  TGZ=/tmp/cni-plugins.tgz
+  urls=()
+  if [ -n "$ARTIFACT_BASE" ]; then
+    urls+=("${ARTIFACT_BASE%/}/cni-plugins-linux-amd64-${CNI_VER}.tgz")
+  fi
+  urls+=("https://github.com/containernetworking/plugins/releases/download/${CNI_VER}/cni-plugins-linux-amd64-${CNI_VER}.tgz")
+  curl_retry "$TGZ" "${urls[@]}"
+  tar -C /opt/cni/bin -xzf "$TGZ"
+  rm -f "$TGZ"
 fi
 
-
-# containers/storage required on FCOS (runroot must be set)
+# containers/storage required on FCOS
 mkdir -p /etc/containers /var/lib/containers/storage /run/containers/storage
 cat > /etc/containers/storage.conf <<'CFG'
 [storage]
@@ -58,25 +123,35 @@ additionalimagestores = []
 mountopt = "nodev,metacopy=on"
 CFG
 
-# CRI-O: systemd cgroup manager (kubeadm requirement)
 cat > /etc/crio/crio.conf.d/02-cgroup-manager.conf <<'EOF'
 [crio.runtime]
 conmon_cgroup = "pod"
 cgroup_manager = "systemd"
 EOF
 
-# Pause image aligned with kubeadm 1.31
 cat > /etc/crio/crio.conf.d/10-pause.conf <<'EOF'
 [crio.image]
 pause_image = "registry.k8s.io/pause:3.10"
 EOF
 
-# kube binaries
-for b in kubeadm kubelet kubectl; do
-  if [ ! -x /usr/local/bin/$b ]; then
-    curl -fL -o /usr/local/bin/$b "https://dl.k8s.io/release/${K8S_VER}/bin/linux/amd64/$b"
-    chmod +x /usr/local/bin/$b
+# Always ensure policy.json exists (FCOS often lacks /etc copy)
+if [ ! -f /etc/containers/policy.json ]; then
+  if [ -f /usr/share/containers/policy.json ]; then
+    cp -a /usr/share/containers/policy.json /etc/containers/policy.json
+  elif [ -f /usr/etc/containers/policy.json ]; then
+    cp -a /usr/etc/containers/policy.json /etc/containers/policy.json
+  else
+    cat > /etc/containers/policy.json <<'JSON'
+{
+    "default": [{"type": "insecureAcceptAnything"}],
+    "transports": {"docker-daemon": {"": [{"type": "insecureAcceptAnything"}]}}
+}
+JSON
   fi
+fi
+
+for b in kubeadm kubelet kubectl; do
+  fetch_bin "$b"
 done
 
 cat > /etc/systemd/system/kubelet.service <<'UNIT'
@@ -107,7 +182,6 @@ ExecStart=
 ExecStart=/usr/local/bin/kubelet $KUBELET_KUBECONFIG_ARGS $KUBELET_CONFIG_ARGS $KUBELET_KUBEADM_ARGS
 UNIT
 
-# Point crictl at CRI-O
 cat > /etc/crictl.yaml <<'CFG'
 runtime-endpoint: unix:///var/run/crio/crio.sock
 image-endpoint: unix:///var/run/crio/crio.sock
@@ -116,34 +190,22 @@ debug: false
 CFG
 
 if [ ! -x /usr/local/bin/crictl ] && ! command -v crictl >/dev/null 2>&1; then
-  curl -fL -o crictl.tgz \
-    "https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VER}/crictl-${CRICTL_VER}-linux-amd64.tar.gz"
-  tar -C /usr/local/bin -xzf crictl.tgz
-  rm -f crictl.tgz
+  TGZ=/tmp/crictl.tgz
+  urls=()
+  if [ -n "$ARTIFACT_BASE" ]; then
+    urls+=("${ARTIFACT_BASE%/}/crictl-${CRICTL_VER}-linux-amd64.tar.gz")
+  fi
+  urls+=("https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VER}/crictl-${CRICTL_VER}-linux-amd64.tar.gz")
+  curl_retry "$TGZ" "${urls[@]}"
+  tar -C /usr/local/bin -xzf "$TGZ"
+  rm -f "$TGZ"
 fi
 
 modprobe overlay || true
 modprobe br_netfilter || true
 sysctl --system >/dev/null 2>&1 || true
 
-
-# image pull policy for CRI-O/containers stack on FCOS
-if [ ! -f /etc/containers/policy.json ]; then
-  if [ -f /usr/share/containers/policy.json ]; then
-    cp -a /usr/share/containers/policy.json /etc/containers/policy.json
-  elif [ -f /usr/etc/containers/policy.json ]; then
-    cp -a /usr/etc/containers/policy.json /etc/containers/policy.json
-  else
-    cat > /etc/containers/policy.json <<'JSON'
-{
-    "default": [{"type": "insecureAcceptAnything"}],
-    "transports": {"docker-daemon": {"": [{"type": "insecureAcceptAnything"}]}}
-}
-JSON
-  fi
-fi
-
-# CRI-O watchdog trips before CNI is installed (NetworkPluginNotReady) — disable it
+# CRI-O watchdog trips before CNI is installed — disable it
 mkdir -p /etc/systemd/system/crio.service.d
 cat > /etc/systemd/system/crio.service.d/10-nowatchdog.conf <<'EOF'
 [Service]
@@ -153,6 +215,15 @@ EOF
 systemctl daemon-reload
 systemctl enable --now crio
 systemctl enable kubelet
+
+# Wait until socket is actually usable
+for i in $(seq 1 60); do
+  if systemctl is-active --quiet crio && [ -S /var/run/crio/crio.sock ]; then
+    break
+  fi
+  systemctl restart crio || true
+  sleep 2
+done
 systemctl is-active crio
 
 touch "$MARKER"
