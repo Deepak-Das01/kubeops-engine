@@ -1,0 +1,13 @@
+<network>
+  <name>k8snet</name>
+  <forward mode='nat'/>
+  <bridge name='virbr-k8s' stp='on' delay='0'/>
+  <ip address='192.168.200.1' netmask='255.255.255.0'>
+    <dhcp>
+      <range start='192.168.200.100' end='192.168.200.200'/>
+      <host mac='52:54:00:c1:00:01' name='cp1' ip='192.168.200.10'/>
+      <host mac='52:54:00:c1:00:02' name='cp2' ip='192.168.200.11'/>
+      <host mac='52:54:00:c1:00:03' name='cp3' ip='192.168.200.12'/>
+    </dhcp>
+  </ip>
+</network>

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kubeops-installer"
+version = "0.1.0"
+description = "KubeOps Engine Ignition GUI + CLI"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.27",
+  "pydantic>=2.0",
+]
+
+[project.scripts]
+kubeops-ignition = "kubeops_installer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["kubeops_installer*"]
+
+[tool.setuptools.package-data]
+kubeops_installer = ["prepare-k8s-node.sh"]

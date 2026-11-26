@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+*.egg
+
+# Secrets / runtime cluster state
+ssh/id_ed25519
+ssh/id_rsa
+ssh/*.pem
+kube/config
+kube/*.conf
+**/.join-info.json
+*.kubeconfig
+
+# Generated Ignition runs (contain bootstrap tokens / cert keys)
+installer/output/
+
+# Local caches / host artifacts
+*.qcow2
+*.iso
+rootfs.img
+rootfs.url
+*.log
+.DS_Store

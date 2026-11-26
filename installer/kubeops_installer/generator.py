@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+import base64
+import crypt
+import json
+import secrets
+import shutil
+import subprocess
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .models import ClusterSpec, DEFAULT_POD_CIDR
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+PREPARE_SCRIPT = PACKAGE_DIR / "prepare-k8s-node.sh"
+BOOTSTRAP_SCRIPT = PACKAGE_DIR / "bootstrap-cluster.sh"
+INSTALLER_ROOT = PACKAGE_DIR.parent
+DEFAULT_OUTPUT = INSTALLER_ROOT / "output"
+
+
+def _yaml_escape(s: str) -> str:
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _password_hash(password: str) -> str:
+    return crypt.crypt(password, crypt.mksalt(crypt.METHOD_SHA512))
+
+
+def _load_prepare_script(k8s_version: str) -> str:
+    text = PREPARE_SCRIPT.read_text(encoding="utf-8")
+    if "K8S_VER=" in text:
+        text = text.replace("K8S_VER=v1.31.4", f"K8S_VER={k8s_version}", 1)
+    return text
+
+
+def _b64(s: str) -> str:
+    return base64.b64encode(s.encode("utf-8")).decode("ascii")
+
+
+def make_bootstrap_secrets() -> tuple[str, str]:
+    """kubeadm bootstrap token + certificate key (stable across a generate run)."""
+    token = f"{secrets.token_hex(3)}.{secrets.token_hex(8)}"
+    cert_key = secrets.token_hex(32)
+    return token, cert_key
+
+
+def _primary_hostname(spec: ClusterSpec) -> str:
+    for n in spec.nodes:
+        if n.role == "control-plane":
+            return n.hostname
+    raise ValueError("no control-plane")
+
+
+def render_cluster_env(
+    spec: ClusterSpec,
+    *,
+    hostname: str,
+    role: str,
+    bootstrap_role: str,
+    advertise_ip: str,
+    token: str,
+    cert_key: str,
+) -> str:
+    auto = "1" if spec.auto_bootstrap else "0"
+    lines = [
+        f"KUBEOPS_AUTO_BOOTSTRAP={auto}",
+        f"KUBEOPS_ROLE={role}",
+        f"KUBEOPS_BOOTSTRAP={bootstrap_role}",
+        f"KUBEOPS_HOSTNAME={hostname}",
+        f"KUBEOPS_ADVERTISE_IP={advertise_ip}",
+        f"KUBEOPS_CONTROL_PLANE_ENDPOINT={spec.control_plane_endpoint or ''}",
+        f"KUBEOPS_POD_CIDR={spec.pod_cidr or ''}",
+        f"KUBEOPS_CNI={spec.cni}",
+        f"KUBEOPS_K8S_VERSION={spec.k8s_version}",
+        f"KUBEOPS_JOIN_INFO_URL={spec.join_info_url or ''}",
+        f"KUBEOPS_BOOTSTRAP_TOKEN={token}",
+        f"KUBEOPS_CERTIFICATE_KEY={cert_key}",
+        "KUBEOPS_CRI_SOCKET=unix:///var/run/crio/crio.sock",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_butane(
+    spec: ClusterSpec,
+    hostname: str,
+    role: str,
+    *,
+    token: str,
+    cert_key: str,
+) -> str:
+    keys_yaml = "\n".join(f'        - "{_yaml_escape(k)}"' for k in spec.ssh_keys)
+    script_b64 = _b64(_load_prepare_script(spec.k8s_version))
+    bootstrap_b64 = _b64(BOOTSTRAP_SCRIPT.read_text(encoding="utf-8"))
+
+    password_block = ""
+    if spec.password:
+        ph = _password_hash(spec.password)
+        password_block = f'\n      password_hash: "{ph}"'
+
+    node = next(n for n in spec.nodes if n.hostname == hostname)
+    primary = _primary_hostname(spec)
+    if role == "control-plane" and hostname == primary:
+        bootstrap_role = "primary"
+    elif role == "control-plane":
+        bootstrap_role = "secondary"
+    else:
+        bootstrap_role = "worker"
+
+    cluster_env = render_cluster_env(
+        spec,
+        hostname=hostname,
+        role=role,
+        bootstrap_role=bootstrap_role,
+        advertise_ip=node.ip or "",
+        token=token,
+        cert_key=cert_key,
+    )
+
+    bootstrap_unit = ""
+    if spec.auto_bootstrap:
+        bootstrap_unit = """
+    - name: kubeops-bootstrap.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=KubeOps Engine zero-touch kubeadm bootstrap
+        After=network-online.target prepare-k8s-node.service
+        Wants=network-online.target prepare-k8s-node.service
+        ConditionPathExists=/etc/kubeops/cluster.env
+        ConditionPathExists=!/var/lib/k8s-bootstrapped
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/usr/local/bin/bootstrap-cluster.sh
+        TimeoutStartSec=0
+        Restart=on-failure
+        RestartSec=30
+        [Install]
+        WantedBy=multi-user.target
+"""
+
+    return f"""variant: fcos
+version: 1.5.0
+passwd:
+  users:
+    - name: core
+      ssh_authorized_keys:
+{keys_yaml}{password_block}
+storage:
+  files:
+    - path: /etc/hostname
+      mode: 0644
+      contents:
+        inline: {hostname}
+    - path: /etc/sysctl.d/99-kubernetes.conf
+      mode: 0644
+      contents:
+        inline: |
+          net.ipv4.ip_forward = 1
+          net.bridge.bridge-nf-call-iptables = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+    - path: /etc/modules-load.d/k8s.conf
+      mode: 0644
+      contents:
+        inline: |
+          overlay
+          br_netfilter
+    - path: /etc/kubeops/role
+      mode: 0644
+      contents:
+        source: data:text/plain;base64,{_b64(role)}
+    - path: /etc/kubeops/cni
+      mode: 0644
+      contents:
+        source: data:text/plain;base64,{_b64(spec.cni)}
+    - path: /etc/kubeops/pod-cidr
+      mode: 0644
+      contents:
+        source: data:text/plain;base64,{_b64(spec.pod_cidr or "")}
+    - path: /etc/kubeops/k8s-version
+      mode: 0644
+      contents:
+        source: data:text/plain;base64,{_b64(spec.k8s_version)}
+    - path: /etc/kubeops/cluster.env
+      mode: 0600
+      contents:
+        source: data:text/plain;base64,{_b64(cluster_env)}
+    - path: /usr/local/bin/prepare-k8s-node.sh
+      mode: 0755
+      contents:
+        source: data:text/plain;base64,{script_b64}
+    - path: /usr/local/bin/bootstrap-cluster.sh
+      mode: 0755
+      contents:
+        source: data:text/plain;base64,{bootstrap_b64}
+systemd:
+  units:
+    - name: prepare-k8s-node.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Install CRI-O and kubeadm stack (KubeOps Engine)
+        After=network-online.target
+        Wants=network-online.target
+        ConditionPathExists=!/var/lib/k8s-node-prepared
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/usr/local/bin/prepare-k8s-node.sh
+        TimeoutStartSec=0
+        [Install]
+        WantedBy=multi-user.target
+{bootstrap_unit}    - name: zincati.service
+      mask: true
+"""
+
+
+def compile_butane(bu_text: str, butane_bin: str = "butane") -> str:
+    proc = subprocess.run(
+        [butane_bin, "--pretty", "--strict"],
+        input=bu_text.encode("utf-8"),
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace")
+        raise RuntimeError(f"butane failed:\n{err}")
+    return proc.stdout.decode("utf-8")
+
+
+def _install_hints(spec: ClusterSpec, serve_base: str) -> str:
+    lines = [
+        "KubeOps Engine — Ignition install hints",
+        f"CNI: {spec.cni}",
+        f"Pod CIDR: {spec.pod_cidr}",
+        f"Kubernetes: {spec.k8s_version}",
+        f"Auto bootstrap: {spec.auto_bootstrap}",
+        f"Control-plane endpoint: {spec.control_plane_endpoint}",
+        f"Join-info URL: {spec.join_info_url}",
+        "",
+        "After ISO install + reboot, each node will:",
+        "  1) install CRI-O + kubeadm (prepare-k8s-node.service)",
+        "  2) primary CP: kubeadm init + CNI, publish join-info",
+        "  3) other CPs/workers: poll join-info and kubeadm join",
+        "",
+        "Host must keep the Ignition GUI/API up (join-info) and, for HA,",
+        "HAProxy/VIP listening on control_plane_endpoint (e.g. 192.168.200.5:6443).",
+        "",
+        "Example kernel args for FCOS live ISO install:",
+        "",
+    ]
+    for n in spec.nodes:
+        url = f"{serve_base.rstrip('/')}/ign/{n.hostname}.ign"
+        lines.append(f"# {n.hostname} ({n.role} {n.ip or ''})".rstrip())
+        lines.append(
+            "ignition.platform.id=metal "
+            "coreos.inst.install_dev=/dev/vda "
+            f"coreos.inst.ignition_url={url}"
+        )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def generate(
+    spec: ClusterSpec,
+    out_dir: Path | None = None,
+    *,
+    serve_base: str = "http://HOST:8787",
+    butane_bin: str = "butane",
+) -> Path:
+    if out_dir is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out_dir = DEFAULT_OUTPUT / stamp
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    token, cert_key = make_bootstrap_secrets()
+    files: list[str] = []
+    for node in spec.nodes:
+        bu = render_butane(
+            spec,
+            node.hostname,
+            node.role,
+            token=token,
+            cert_key=cert_key,
+        )
+        bu_path = out_dir / f"{node.hostname}.bu"
+        ign_path = out_dir / f"{node.hostname}.ign"
+        bu_path.write_text(bu, encoding="utf-8")
+        ign = compile_butane(bu, butane_bin=butane_bin)
+        ign_path.write_text(ign, encoding="utf-8")
+        files.extend([bu_path.name, ign_path.name])
+
+    cluster = {
+        "cni": spec.cni,
+        "pod_cidr": spec.pod_cidr,
+        "k8s_version": spec.k8s_version,
+        "auto_bootstrap": spec.auto_bootstrap,
+        "control_plane_endpoint": spec.control_plane_endpoint,
+        "join_info_url": spec.join_info_url,
+        "bootstrap_token": token if spec.auto_bootstrap else None,
+        "certificate_key": cert_key if spec.auto_bootstrap else None,
+        "nodes": [n.model_dump() for n in spec.nodes],
+        "defaults": DEFAULT_POD_CIDR,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    (out_dir / "cluster.json").write_text(
+        json.dumps(cluster, indent=2) + "\n", encoding="utf-8"
+    )
+    (out_dir / "install-hints.txt").write_text(
+        _install_hints(spec, serve_base), encoding="utf-8"
+    )
+    files.extend(["cluster.json", "install-hints.txt"])
+    (out_dir / "manifest.json").write_text(
+        json.dumps({"files": files}, indent=2) + "\n", encoding="utf-8"
+    )
+    return out_dir
+
+
+def zip_output(dir_path: Path, zip_path: Path | None = None) -> Path:
+    dir_path = Path(dir_path)
+    if zip_path is None:
+        zip_path = dir_path.with_suffix(".zip")
+    zip_path = Path(zip_path)
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for p in sorted(dir_path.iterdir()):
+            if p.is_file():
+                zf.write(p, arcname=p.name)
+    return zip_path
+
+
+def find_butane() -> str:
+    path = shutil.which("butane")
+    if not path:
+        raise RuntimeError("butane binary not found in PATH")
+    return path

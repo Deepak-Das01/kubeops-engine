@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+import uvicorn
+
+from .generator import DEFAULT_OUTPUT, find_butane, generate, zip_output
+from .models import ClusterSpec, DEFAULT_POD_CIDR, NodeSpec
+
+
+def _parse_node(value: str) -> NodeSpec:
+    # hostname:role or hostname:role:ip
+    parts = value.split(":")
+    if len(parts) == 2:
+        host, role = parts
+        return NodeSpec(hostname=host, role=role)  # type: ignore[arg-type]
+    if len(parts) == 3:
+        host, role, ip = parts
+        return NodeSpec(hostname=host, role=role, ip=ip)  # type: ignore[arg-type]
+    raise argparse.ArgumentTypeError("expected hostname:role or hostname:role:ip")
+
+
+def _load_ssh_keys(args: argparse.Namespace) -> list[str]:
+    keys: list[str] = []
+    for k in args.ssh_key or []:
+        keys.append(k)
+    for f in args.ssh_key_file or []:
+        keys.append(Path(f).read_text(encoding="utf-8"))
+    return keys
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    password = args.password
+    if args.password_env:
+        password = os.environ.get(args.password_env) or password
+
+    cni = args.cni
+    pod_cidr = args.pod_cidr
+    if not pod_cidr:
+        pod_cidr = DEFAULT_POD_CIDR[cni]
+
+    join_url = args.join_info_url
+    if args.auto_bootstrap and not join_url:
+        join_url = f"{args.serve_base.rstrip('/')}/api/cluster/join-info"
+
+    spec = ClusterSpec(
+        cni=cni,
+        pod_cidr=pod_cidr,
+        k8s_version=args.k8s_version,
+        ssh_keys=_load_ssh_keys(args),
+        password=password,
+        nodes=list(args.node),
+        auto_bootstrap=args.auto_bootstrap,
+        control_plane_endpoint=args.control_plane_endpoint,
+        join_info_url=join_url if args.auto_bootstrap else None,
+    )
+    butane = find_butane()
+    out = generate(
+        spec,
+        Path(args.out) if args.out else None,
+        serve_base=args.serve_base,
+        butane_bin=butane,
+    )
+    print(f"generated: {out}")
+    for p in sorted(out.iterdir()):
+        print(f"  {p.name}")
+    if spec.auto_bootstrap:
+        print(f"auto-bootstrap: endpoint={spec.control_plane_endpoint}")
+        print(f"join-info: {spec.join_info_url}")
+    return 0
+
+
+def cmd_zip(args: argparse.Namespace) -> int:
+    z = zip_output(Path(args.dir), Path(args.output) if args.output else None)
+    print(f"wrote {z}")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    os.environ["KUBEOPS_SERVE_DIR"] = str(Path(args.dir).resolve())
+    from .app import create_app
+
+    app = create_app(serve_dir=Path(args.dir).resolve())
+    print(f"serving Ignition from {args.dir} on http://{args.bind}:{args.port}/ign/")
+    print(f"join-info API on http://{args.bind}:{args.port}/api/cluster/join-info")
+    uvicorn.run(app, host=args.bind, port=args.port, log_level="info")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="kubeops-ignition",
+        description="KubeOps Engine Ignition generator (CLI)",
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+
+    g = sub.add_parser("generate", help="Generate Butane + Ignition")
+    g.add_argument(
+        "--node",
+        action="append",
+        type=_parse_node,
+        required=True,
+        help="hostname:role[:ip] (repeatable)",
+    )
+    g.add_argument("--ssh-key", action="append", default=[],
+                   help="SSH public key string (repeatable)")
+    g.add_argument("--ssh-key-file", action="append", default=[],
+                   help="file containing SSH public key(s)")
+    g.add_argument("--cni", choices=["calico", "flannel"], default="calico")
+    g.add_argument("--pod-cidr", default=None)
+    g.add_argument("--k8s-version", default="v1.31.4")
+    g.add_argument("--password", default=None, help="optional password for core user")
+    g.add_argument("--password-env", default=None,
+                   help="read password from this environment variable")
+    g.add_argument("--out", default=None, help="output directory")
+    g.add_argument("--serve-base", default="http://HOST:8787",
+                   help="base URL written into install-hints.txt")
+    g.add_argument(
+        "--auto-bootstrap",
+        dest="auto_bootstrap",
+        action="store_true",
+        default=True,
+        help="embed zero-touch kubeadm/CNI bootstrap (default)",
+    )
+    g.add_argument(
+        "--no-auto-bootstrap",
+        dest="auto_bootstrap",
+        action="store_false",
+        help="only prepare CRI-O/kubeadm; no init/join",
+    )
+    g.add_argument(
+        "--control-plane-endpoint",
+        default=None,
+        help="API LB/VIP host:port (required for multi-CP auto-bootstrap)",
+    )
+    g.add_argument(
+        "--join-info-url",
+        default=None,
+        help="URL for PUT/GET join credentials (default: <serve-base>/api/cluster/join-info)",
+    )
+    g.set_defaults(func=cmd_generate)
+
+    z = sub.add_parser("zip", help="Zip a generate output directory")
+    z.add_argument("--dir", required=True)
+    z.add_argument("--output", default=None)
+    z.set_defaults(func=cmd_zip)
+
+    s = sub.add_parser("serve", help="HTTP-serve .ign files for ISO installs")
+    s.add_argument("--dir", required=True)
+    s.add_argument("--port", type=int, default=int(os.environ.get("KUBEOPS_PORT", "8787")))
+    s.add_argument("--bind", default="0.0.0.0")
+    s.set_defaults(func=cmd_serve)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        code = args.func(args)
+    except Exception as e:  # noqa: BLE001
+        print(f"error: {e}", file=sys.stderr)
+        raise SystemExit(1) from e
+    raise SystemExit(code)
+
+
+if __name__ == "__main__":
+    main()

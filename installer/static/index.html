@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KubeOps Engine — Ignition Installer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Oxanium:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
+</head>
+<body>
+  <div class="app">
+    <section class="hero" id="hero">
+      <h1 class="brand">KubeOps <span>Engine</span></h1>
+      <p>Build Fedora CoreOS Ignition for zero-touch clusters — CRI-O, kubeadm, Calico, and auto join after first boot.</p>
+      <div class="hero-actions">
+        <button type="button" class="btn btn-primary" id="startBtn">Open installer</button>
+        <a class="btn btn-ghost" href="#wizard">Skip to form</a>
+      </div>
+    </section>
+
+    <section class="wizard active" id="wizard">
+      <div class="topbar">
+        <div class="mini-brand">KubeOps <span>Engine</span></div>
+        <div class="hint" style="color:var(--mist);font-size:0.85rem">Nodes self-bootstrap after Ignition — keep this API up for join-info</div>
+      </div>
+
+      <div class="panel">
+        <h2>Cluster</h2>
+        <p class="hint">CNI defaults to Calico. With auto-bootstrap, first control-plane runs kubeadm init + CNI; others join via join-info API.</p>
+        <div class="grid-2">
+          <label>CNI
+            <select id="cni">
+              <option value="calico" selected>Calico (default)</option>
+              <option value="flannel">Flannel</option>
+            </select>
+          </label>
+          <label>Pod CIDR
+            <input id="podCidr" type="text" placeholder="auto from CNI" />
+          </label>
+          <label>Kubernetes version
+            <input id="k8sVersion" type="text" value="v1.31.4" />
+          </label>
+          <label>Serve host (Ignition + join-info reachable from VMs)
+            <input id="serveHost" type="text" placeholder="e.g. 192.168.200.1" />
+          </label>
+          <label>Control-plane endpoint (VIP/LB host:port)
+            <input id="cpEndpoint" type="text" value="192.168.200.5:6443" placeholder="192.168.200.5:6443" />
+          </label>
+          <label>Auto-bootstrap
+            <select id="autoBootstrap">
+              <option value="1" selected>On — init / join / CNI after boot</option>
+              <option value="0">Off — prepare CRI-O only</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Nodes</h2>
+        <p class="hint">At least one control-plane. <strong>Name</strong> = hostname or FQDN (cp1 / cp1.kubeops.com), <strong>IPv4</strong> = advertise address. Names must be unique.</p>
+        <div class="nodes" id="nodes"></div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-ghost" id="addNode">Add node</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Access</h2>
+        <p class="hint">Paste one or more SSH public keys. Password for <code>core</code> is optional (SSH-only by default).</p>
+        <label>SSH public key(s)
+          <textarea id="sshKeys" placeholder="ssh-ed25519 AAAA... comment"></textarea>
+        </label>
+        <label style="margin-top:0.85rem">Optional password for core
+          <input id="password" type="password" autocomplete="new-password" placeholder="leave empty for SSH-only" />
+        </label>
+        <div class="row-actions">
+          <button type="button" class="btn btn-primary" id="generateBtn">Generate Ignition</button>
+          <a class="btn btn-ghost" id="downloadLink" style="display:none" href="#">Download zip</a>
+        </div>
+        <div class="status" id="status"></div>
+        <div class="results" id="results"></div>
+      </div>
+    </section>
+  </div>
+  <script src="/static/app.js?v=6"></script>
+</body>
+</html>

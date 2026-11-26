@@ -1,0 +1,333 @@
+#!/bin/bash
+# Zero-touch kubeadm bootstrap after prepare-k8s-node.sh (KubeOps Engine)
+set -euo pipefail
+
+MARKER=/var/lib/k8s-bootstrapped
+ENV_FILE=/etc/kubeops/cluster.env
+LOG=/var/log/kubeops-bootstrap.log
+FLEX_OLD=/usr/libexec/kubernetes/kubelet-plugins/volume/exec
+FLEX_NEW=/var/lib/kubelet/volumeplugins
+CRI_DEFAULT=unix:///var/run/crio/crio.sock
+
+exec >>"$LOG" 2>&1
+echo "=== kubeops bootstrap $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+
+if [ -f "$MARKER" ]; then
+  echo "already bootstrapped"
+  exit 0
+fi
+
+if [ ! -f "$ENV_FILE" ]; then
+  echo "missing $ENV_FILE — auto-bootstrap disabled"
+  exit 0
+fi
+
+# shellcheck disable=SC1090
+set -a
+# shellcheck source=/dev/null
+. "$ENV_FILE"
+set +a
+
+: "${KUBEOPS_AUTO_BOOTSTRAP:=1}"
+: "${KUBEOPS_ROLE:=worker}"
+: "${KUBEOPS_BOOTSTRAP:=secondary}"
+: "${KUBEOPS_ADVERTISE_IP:=}"
+: "${KUBEOPS_CONTROL_PLANE_ENDPOINT:=}"
+: "${KUBEOPS_POD_CIDR:=192.168.0.0/16}"
+: "${KUBEOPS_CNI:=calico}"
+: "${KUBEOPS_K8S_VERSION:=v1.31.4}"
+: "${KUBEOPS_JOIN_INFO_URL:=}"
+: "${KUBEOPS_BOOTSTRAP_TOKEN:=}"
+: "${KUBEOPS_CERTIFICATE_KEY:=}"
+: "${KUBEOPS_CRI_SOCKET:=$CRI_DEFAULT}"
+: "${KUBEOPS_CALICO_MANIFEST:=https://raw.githubusercontent.com/projectcalico/calico/v3.29.1/manifests/calico.yaml}"
+: "${KUBEOPS_FLANNEL_MANIFEST:=https://github.com/flannel-io/flannel/releases/download/v0.26.1/kube-flannel.yml}"
+
+if [ "$KUBEOPS_AUTO_BOOTSTRAP" != "1" ]; then
+  echo "KUBEOPS_AUTO_BOOTSTRAP!=1 — skipping"
+  exit 0
+fi
+
+export PATH=/usr/local/bin:/usr/local/sbin:$PATH
+
+wait_crio() {
+  local i
+  for i in $(seq 1 180); do
+    if systemctl is-active --quiet crio && [ -S /var/run/crio/crio.sock ]; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "CRI-O not ready"
+  return 1
+}
+
+wait_prepared() {
+  local i
+  for i in $(seq 1 180); do
+    if [ -f /var/lib/k8s-node-prepared ] && command -v kubeadm >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "node prepare not finished"
+  return 1
+}
+
+detect_ip() {
+  if [ -n "$KUBEOPS_ADVERTISE_IP" ]; then
+    echo "$KUBEOPS_ADVERTISE_IP"
+    return
+  fi
+  # Prefer non-loopback IPv4 on the default route interface
+  ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' \
+    || hostname -I | awk '{print $1}'
+}
+
+patch_flexvolume() {
+  mkdir -p "$FLEX_NEW"
+  local f=/etc/kubernetes/manifests/kube-controller-manager.yaml
+  if [ -f "$f" ] && grep -q "$FLEX_OLD" "$f" 2>/dev/null; then
+    # copy-edit-replace avoids in-place sed races with kubelet
+    cp -a "$f" /tmp/kube-cm.yaml
+    sed "s#${FLEX_OLD}#${FLEX_NEW}#g" /tmp/kube-cm.yaml > /tmp/kube-cm.yaml.new
+    mv /tmp/kube-cm.yaml.new "$f"
+    rm -f /tmp/kube-cm.yaml
+    echo "patched flexvolume path in controller-manager"
+  fi
+}
+
+ca_cert_hash() {
+  openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt 2>/dev/null \
+    | openssl rsa -pubin -outform der 2>/dev/null \
+    | openssl dgst -sha256 -hex 2>/dev/null \
+    | awk '{print $2}'
+}
+
+publish_join_info() {
+  local endpoint="$1" token="$2" cert_key="$3" ca_hash="$4"
+  local payload
+  payload=$(cat <<JSON
+{"control_plane_endpoint":"${endpoint}","token":"${token}","certificate_key":"${cert_key}","ca_cert_hash":"sha256:${ca_hash}","k8s_version":"${KUBEOPS_K8S_VERSION}","published_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+JSON
+)
+  mkdir -p /etc/kubernetes/kubeops
+  printf '%s\n' "$payload" > /etc/kubernetes/kubeops/join-info.json
+  chmod 600 /etc/kubernetes/kubeops/join-info.json
+
+  if [ -n "$KUBEOPS_JOIN_INFO_URL" ]; then
+    local i
+    for i in $(seq 1 60); do
+      if curl -fsS -X PUT -H 'Content-Type: application/json' \
+        --data "$payload" "$KUBEOPS_JOIN_INFO_URL"; then
+        echo "published join-info to $KUBEOPS_JOIN_INFO_URL"
+        return 0
+      fi
+      echo "join-info publish retry $i..."
+      sleep 5
+    done
+    echo "WARNING: failed to publish join-info (joiners may still use embedded token + skip-ca if configured)"
+  fi
+}
+
+fetch_join_info() {
+  local out=/tmp/kubeops-join-info.json
+  if [ -z "$KUBEOPS_JOIN_INFO_URL" ]; then
+    return 1
+  fi
+  if curl -fsS "$KUBEOPS_JOIN_INFO_URL" -o "$out"; then
+    cat "$out"
+    return 0
+  fi
+  return 1
+}
+
+wait_join_info() {
+  local i body
+  for i in $(seq 1 360); do
+    if body=$(fetch_join_info); then
+      echo "$body"
+      return 0
+    fi
+    # Also accept API becoming ready with embedded token (skip CA verify)
+    if [ -n "$KUBEOPS_CONTROL_PLANE_ENDPOINT" ] && [ -n "$KUBEOPS_BOOTSTRAP_TOKEN" ]; then
+      if curl -sk --connect-timeout 2 "https://${KUBEOPS_CONTROL_PLANE_ENDPOINT}/readyz" >/dev/null 2>&1; then
+        echo "{\"control_plane_endpoint\":\"${KUBEOPS_CONTROL_PLANE_ENDPOINT}\",\"token\":\"${KUBEOPS_BOOTSTRAP_TOKEN}\",\"certificate_key\":\"${KUBEOPS_CERTIFICATE_KEY}\",\"ca_cert_hash\":\"\",\"k8s_version\":\"${KUBEOPS_K8S_VERSION}\"}"
+        return 0
+      fi
+    fi
+    echo "waiting for join-info / API ($i)..."
+    sleep 5
+  done
+  echo "timed out waiting for join-info"
+  return 1
+}
+
+json_field() {
+  # minimal JSON string field extractor (no jq dependency on FCOS)
+  local key="$1" file="$2"
+  sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "$file" | head -1
+}
+
+install_cni() {
+  export KUBECONFIG=/etc/kubernetes/admin.conf
+  local i
+  for i in $(seq 1 60); do
+    if kubectl get --raw=/readyz >/dev/null 2>&1; then
+      break
+    fi
+    sleep 3
+  done
+
+  case "$KUBEOPS_CNI" in
+    calico)
+      curl -fsSL "$KUBEOPS_CALICO_MANIFEST" -o /tmp/calico.yaml
+      # ensure pool CIDR matches
+      sed -i 's|# - name: CALICO_IPV4POOL_CIDR|- name: CALICO_IPV4POOL_CIDR|' /tmp/calico.yaml
+      sed -i "s|#   value: \"192.168.0.0/16\"|  value: \"${KUBEOPS_POD_CIDR}\"|" /tmp/calico.yaml
+      kubectl apply -f /tmp/calico.yaml
+      ;;
+    flannel)
+      curl -fsSL "$KUBEOPS_FLANNEL_MANIFEST" -o /tmp/kube-flannel.yml
+      # flannel default is 10.244.0.0/16; rewrite if needed
+      if [ "$KUBEOPS_POD_CIDR" != "10.244.0.0/16" ]; then
+        sed -i "s#10.244.0.0/16#${KUBEOPS_POD_CIDR}#g" /tmp/kube-flannel.yml
+      fi
+      kubectl apply -f /tmp/kube-flannel.yml
+      ;;
+    *)
+      echo "unknown CNI: $KUBEOPS_CNI"
+      return 1
+      ;;
+  esac
+}
+
+bootstrap_primary() {
+  local ip endpoint
+  ip=$(detect_ip)
+  endpoint="${KUBEOPS_CONTROL_PLANE_ENDPOINT}"
+  if [ -z "$endpoint" ]; then
+    endpoint="${ip}:6443"
+  fi
+  echo "primary init advertise=${ip} endpoint=${endpoint}"
+
+  mkdir -p /var/lib/kubelet/volumeplugins /root/.kube
+
+  # Pre-pull control-plane images (best effort)
+  kubeadm config images pull --kubernetes-version="$KUBEOPS_K8S_VERSION" --cri-socket="$KUBEOPS_CRI_SOCKET" || true
+
+  local init_args=(
+    init
+    --kubernetes-version="$KUBEOPS_K8S_VERSION"
+    --control-plane-endpoint="$endpoint"
+    --apiserver-advertise-address="$ip"
+    --pod-network-cidr="$KUBEOPS_POD_CIDR"
+    --cri-socket="$KUBEOPS_CRI_SOCKET"
+    --upload-certs
+  )
+  if [ -n "$KUBEOPS_BOOTSTRAP_TOKEN" ]; then
+    init_args+=(--token="$KUBEOPS_BOOTSTRAP_TOKEN" --token-ttl=0)
+  fi
+  if [ -n "$KUBEOPS_CERTIFICATE_KEY" ]; then
+    init_args+=(--certificate-key="$KUBEOPS_CERTIFICATE_KEY")
+  fi
+
+  kubeadm "${init_args[@]}"
+
+  patch_flexvolume
+  # recreate volumeplugins if kubeadm reset paths wiped it earlier
+  mkdir -p /var/lib/kubelet/volumeplugins
+
+  mkdir -p /root/.kube
+  cp /etc/kubernetes/admin.conf /root/.kube/config
+  # Prefer VIP in kubeconfig when endpoint is host:port
+  if [[ "$endpoint" == *:* ]]; then
+    sed -i "s#server: https://.*:6443#server: https://${endpoint}#" /etc/kubernetes/admin.conf /root/.kube/config || true
+  fi
+
+  install_cni
+
+  local token cert_key hash
+  token="${KUBEOPS_BOOTSTRAP_TOKEN:-}"
+  if [ -z "$token" ]; then
+    token=$(kubeadm token create)
+  fi
+  cert_key="${KUBEOPS_CERTIFICATE_KEY:-}"
+  if [ -z "$cert_key" ]; then
+    cert_key=$(kubeadm init phase upload-certs --upload-certs 2>/dev/null | tail -1)
+  else
+    # ensure secret still present / refreshed
+    kubeadm init phase upload-certs --upload-certs --certificate-key "$cert_key" >/dev/null || true
+  fi
+  hash=$(ca_cert_hash)
+  publish_join_info "$endpoint" "$token" "$cert_key" "$hash"
+}
+
+bootstrap_join() {
+  local info_json info_file=/tmp/kubeops-join-info.json
+  info_json=$(wait_join_info)
+  printf '%s\n' "$info_json" > "$info_file"
+
+  local endpoint token cert_key ca_hash ip
+  endpoint=$(json_field control_plane_endpoint "$info_file")
+  token=$(json_field token "$info_file")
+  cert_key=$(json_field certificate_key "$info_file")
+  ca_hash=$(json_field ca_cert_hash "$info_file")
+  ip=$(detect_ip)
+
+  : "${endpoint:=$KUBEOPS_CONTROL_PLANE_ENDPOINT}"
+  : "${token:=$KUBEOPS_BOOTSTRAP_TOKEN}"
+  : "${cert_key:=$KUBEOPS_CERTIFICATE_KEY}"
+
+  if [ -z "$endpoint" ] || [ -z "$token" ]; then
+    echo "missing join endpoint/token"
+    return 1
+  fi
+
+  mkdir -p /var/lib/kubelet/volumeplugins
+
+  local join_args=(
+    join "$endpoint"
+    --token "$token"
+    --cri-socket="$KUBEOPS_CRI_SOCKET"
+    --apiserver-advertise-address="$ip"
+  )
+
+  if [ -n "$ca_hash" ]; then
+    join_args+=(--discovery-token-ca-cert-hash "$ca_hash")
+  else
+    join_args+=(--discovery-token-unsafe-skip-ca-verification)
+  fi
+
+  if [ "$KUBEOPS_ROLE" = "control-plane" ]; then
+    if [ -z "$cert_key" ]; then
+      echo "control-plane join needs certificate_key"
+      return 1
+    fi
+    join_args+=(--control-plane --certificate-key "$cert_key")
+  fi
+
+  echo "joining as ${KUBEOPS_ROLE} advertise=${ip} -> ${endpoint}"
+  kubeadm "${join_args[@]}"
+  patch_flexvolume
+  mkdir -p /var/lib/kubelet/volumeplugins
+}
+
+wait_prepared
+wait_crio
+
+case "$KUBEOPS_BOOTSTRAP" in
+  primary)
+    bootstrap_primary
+    ;;
+  secondary|worker)
+    bootstrap_join
+    ;;
+  *)
+    echo "unknown KUBEOPS_BOOTSTRAP=$KUBEOPS_BOOTSTRAP"
+    exit 1
+    ;;
+esac
+
+touch "$MARKER"
+echo "bootstrap complete"
