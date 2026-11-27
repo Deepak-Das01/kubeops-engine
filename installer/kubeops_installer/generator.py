@@ -91,7 +91,8 @@ def render_cluster_env(
         f"KUBEOPS_BOOTSTRAP_TOKEN_TTL={spec.bootstrap_token_ttl}",
         "KUBEOPS_CRI_SOCKET=unix:///var/run/crio/crio.sock",
         f"KUBEOPS_ARTIFACT_BASE={spec.artifact_base_url or ''}",
-        f"KUBEOPS_ARTIFACT_CHECKSUMS={checksums_json}",
+        # Single-quote JSON so `set -a; . cluster.env` does not break on "keys"
+        f"KUBEOPS_ARTIFACT_CHECKSUMS='{checksums_json}'",
         "KUBEOPS_REQUIRE_JOIN_CA_HASH=1",
     ]
     return "\n".join(lines) + "\n"

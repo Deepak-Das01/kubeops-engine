@@ -59,8 +59,12 @@ fi
 
 expected_sha256() {
   local key="$1"
-  # checksums JSON: {"path":"hex",...} compact
-  printf '%s' "$ARTIFACT_CHECKSUMS" | sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\\([a-fA-F0-9]\\{64\\}\\)\".*/\\1/p" | head -1
+  # checksums JSON: {"path":"hex",...} compact.
+  # Use '|' delimiter — keys include '/' (e.g. v1.31.4/kubeadm).
+  # Escape regex metacharacters in the key for a literal match.
+  local esc
+  esc=$(printf '%s' "$key" | sed 's/[.\\*^$+?(){}|[]]/\\&/g')
+  printf '%s' "$ARTIFACT_CHECKSUMS" | sed -n "s|.*\"${esc}\"[[:space:]]*:[[:space:]]*\"\\([a-fA-F0-9]\\{64\\}\\)\".*|\\1|p" | head -1
 }
 
 verify_sha256() {
