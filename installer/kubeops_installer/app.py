@@ -20,6 +20,16 @@ from .generator import (
     prune_old_cluster_outputs,
     zip_output,
 )
+from .iso_builder import (
+    DEFAULT_BASE_ISO,
+    DEFAULT_DEST_DEVICE,
+    IsoBuilderError,
+    build_isos_for_dir,
+    coreos_installer_version,
+    find_coreos_installer,
+    list_generate_dirs,
+    resolve_generate_dir,
+)
 from .mirror import ARTIFACTS_DIR, artifact_status, ensure_artifacts
 from .models import ClusterSpec, NodeSpec
 from .progress import (
@@ -74,6 +84,15 @@ class NodeProgressUpdate(BaseModel):
     conditions: dict[str, Any] | None = None
     last_error: str | None = None
     source: str = "agent"
+
+
+class IsoBuildRequest(BaseModel):
+    run_id: str | None = None
+    # "auto" (default) = largest suitable disk at boot; or /dev/vda, /dev/sda, ...
+    dest_device: str = "auto"
+    base_iso: str | None = None
+    hostnames: list[str] | None = None
+    dest_console: str | None = "ttyS0,115200n8"
 
 
 def _pick_port(preferred: int = 8787) -> int:
@@ -155,6 +174,12 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict:
         summary = progress_summary()
+        iso_tool: dict[str, Any]
+        try:
+            exe = find_coreos_installer()
+            iso_tool = {"ok": True, "path": exe, "version": coreos_installer_version(exe)}
+        except IsoBuilderError as e:
+            iso_tool = {"ok": False, "error": str(e)}
         return {
             "ok": True,
             "version": __version__,
@@ -168,8 +193,100 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 for k, v in artifact_status().items()
                 if k != "checksums"  # keep health payload small / non-sensitive
             },
+            "iso": {
+                "tool": iso_tool,
+                "base_iso": str(DEFAULT_BASE_ISO),
+                "base_iso_present": DEFAULT_BASE_ISO.is_file(),
+                "default_dest_device": DEFAULT_DEST_DEVICE,
+            },
             **summary,
         }
+
+    @app.get("/api/iso/runs", dependencies=[Depends(require_api_token)])
+    def api_iso_runs() -> dict:
+        return {"runs": list_generate_dirs()}
+
+    @app.get("/api/iso/status", dependencies=[Depends(require_api_token)])
+    def api_iso_status() -> dict:
+        try:
+            exe = find_coreos_installer()
+            tool: dict[str, Any] = {
+                "ok": True,
+                "path": exe,
+                "version": coreos_installer_version(exe),
+            }
+        except IsoBuilderError as e:
+            tool = {"ok": False, "error": str(e)}
+        return {
+            "tool": tool,
+            "base_iso": str(DEFAULT_BASE_ISO),
+            "base_iso_present": DEFAULT_BASE_ISO.is_file(),
+            "default_dest_device": DEFAULT_DEST_DEVICE,
+            "runs": list_generate_dirs(),
+        }
+
+    @app.post("/api/iso/build", dependencies=[Depends(require_api_token)])
+    def api_iso_build(req: IsoBuildRequest) -> dict:
+        try:
+            gen = resolve_generate_dir(req.run_id)
+            state["latest_dir"] = gen
+            state["serve_dir"] = gen
+            results = build_isos_for_dir(
+                gen,
+                base_iso=Path(req.base_iso) if req.base_iso else None,
+                dest_device=req.dest_device or "auto",
+                hostnames=req.hostnames,
+                dest_console=req.dest_console,
+            )
+            dest = results[0].dest_device if results else (req.dest_device or "auto")
+            files = [
+                {
+                    "hostname": r.hostname,
+                    "iso": r.iso.name,
+                    "path": str(r.iso),
+                    "size_bytes": r.size_bytes,
+                    "dest_device": r.dest_device,
+                    "download_url": f"/api/iso/download/{gen.name}/{r.iso.name}",
+                }
+                for r in results
+            ]
+            wipe_msg = (
+                "Booting these ISOs will wipe the largest suitable disk on each machine "
+                "(auto pick) without confirmation."
+                if dest == "auto"
+                else f"Booting these ISOs will wipe {dest} without confirmation."
+            )
+            return {
+                "ok": True,
+                "run_id": gen.name,
+                "dir": str(gen),
+                "dest_device": dest,
+                "isos": files,
+                "warning": (
+                    f"{wipe_msg} Treat ISOs as secrets (Ignition + API token embedded)."
+                ),
+            }
+        except IsoBuilderError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get(
+        "/api/iso/download/{run_id}/{name}",
+        dependencies=[Depends(require_api_token)],
+    )
+    def api_iso_download(run_id: str, name: str) -> FileResponse:
+        run_id = Path(run_id).name
+        name = Path(name).name
+        if not name.endswith(".iso"):
+            raise HTTPException(400, "only .iso downloads supported here")
+        base = _resolve_under(DEFAULT_OUTPUT, run_id)
+        if not base.is_dir():
+            raise HTTPException(404, "run not found")
+        path = _resolve_under(base, name)
+        if not path.is_file():
+            raise HTTPException(404, "iso not found")
+        return FileResponse(path, filename=name, media_type="application/x-cd-image")
 
     @app.get("/api/cluster/progress", dependencies=[Depends(require_api_token)])
     def get_progress() -> dict:

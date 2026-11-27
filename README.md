@@ -1,6 +1,6 @@
 # KubeOps Engine
 
-**Product version:** **1.0.8** (stable)  
+**Product version:** **1.2.0** (stable)  
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
@@ -65,7 +65,7 @@ kubeops-engine/
 ├── install-installer.sh           # One-shot host installer bootstrap (venv + systemd)
 ├── k8snet.xml                     # Libvirt NAT network definition
 ├── installer/                     # Product core: GUI + CLI + API + scripts embedded in Ignition
-│   ├── pyproject.toml             # Package kubeops-installer 1.0.8
+│   ├── pyproject.toml             # Package kubeops-installer 1.2.0
 │   │                              #   entrypoints: kubeops-ignition · kubeops-install
 │   ├── requirements.txt
 │   ├── static/                    # Web UI
@@ -103,7 +103,7 @@ kubeops-engine/
 
 | Item | Detail |
 |------|--------|
-| Package | `kubeops-installer` **1.0.8** |
+| Package | `kubeops-installer` **1.2.0** |
 | Preferred start | **systemd** `kubeops-installer.service` via `kubeops-install` / `install-installer.sh` |
 | Manual start | `python -m kubeops_installer` or `kubeops-ignition serve` |
 | Bind / port | `KUBEOPS_BIND` (default `0.0.0.0`) · `KUBEOPS_PORT` (default **8787**) |
@@ -122,6 +122,10 @@ kubeops-engine/
 | `GET` | `/api/health` | no | Health: butane, join-info, artifacts, progress counts |
 | `POST` | `/api/generate` | no* | Generate Butane/Ignition; returns `api_token` + Ignition URLs |
 | `GET` | `/api/download/{name}.zip` | **yes** | Download generated zip |
+| `GET` | `/api/iso/status` | **yes** | `coreos-installer` + base ISO + generate runs |
+| `GET` | `/api/iso/runs` | **yes** | List generate dirs with `.ign` / `.iso` |
+| `POST` | `/api/iso/build` | **yes** | Build per-node customized live ISOs |
+| `GET` | `/api/iso/download/{run}/{host}.iso` | **yes** | Download an Ignition-embedded ISO |
 | `GET` | `/ign/{hostname}.ign` | **yes** (`?token=` for ISO) | Serve Ignition (marks `ignition_fetched`) |
 | `GET`/`PUT`/`DELETE` | `/api/cluster/join-info` | **yes** | Publish / poll / clear join credentials |
 | `GET`/`DELETE` | `/api/cluster/progress` | **yes** | CP progress dashboard store |
@@ -143,7 +147,7 @@ Controls the **host** installer systemd service (not guest nodes).
 | `kubeops-install start` | yes | `systemctl start kubeops-installer` |
 | `kubeops-install stop` | yes | `systemctl stop kubeops-installer` |
 | `kubeops-install status` | no | Unit state, PID, bind, HTTP `/api/health`, artifacts, progress |
-| `kubeops-install version` | no | Print package version (`1.0.8`) |
+| `kubeops-install version` | no | Print package version (`1.2.0`) |
 
 **One-shot bootstrap (recommended from a clean checkout):**
 
@@ -241,8 +245,22 @@ Each generate writes `installer/output/YYYYMMDD-<cluster-name>/` and a sibling z
 | `install-hints.txt` | Kernel args with `?token=` Ignition URLs |
 | `manifest.json` | File list |
 | `YYYYMMDD-<cluster-name>.zip` | Zip of public files (**excludes** `.api-token` / `.cluster-secrets.json`) |
+| `{hostname}.iso` | Optional: FCOS live ISO customized with `--dest-ignition` + `--dest-device` (ISO Creation / `kubeops-ignition iso build`) |
 
-Output dirs are gitignored. Never commit `.api-token` or `.cluster-secrets.json`.
+Output dirs are gitignored. Never commit `.api-token` or `.cluster-secrets.json`. Treat `*.iso` as secrets (Ignition + token embedded).
+
+### 3.5.1 Ignition-applied ISOs (unattended boot)
+
+Requires host `coreos-installer` (`scripts/06-install-coreos-installer.sh`) and a base live ISO (`KUBEOPS_BASE_ISO`, default `/var/lib/libvirt/images/fedora-coreos-live.iso`).
+
+```bash
+kubeops-ignition iso status
+kubeops-ignition iso build --run 20261127-lab-ha          # dest=auto (default)
+kubeops-ignition iso build --run 20261127-lab-ha --dest-device /dev/vda  # fixed override
+# Boot each node from its .iso — installs to dest disk, applies Ignition, reboots into prepare/bootstrap.
+```
+
+UI: **ISO Creation** page. Default dest is **`auto`**: a pre-install script picks the largest non-removable disk ≥20 GiB at boot (works across KVM `/dev/vda`, VMware/Proxmox `/dev/sda` or `/dev/nvme0n1`). Pass a fixed `/dev/…` only when you intentionally pin the disk.
 
 ### 3.6 What Ignition embeds on each node
 
@@ -708,8 +726,8 @@ Guest `cluster.env` keys include:
 | Butane document | variant `fcos` · version `1.5.0` |
 | Pause image | `registry.k8s.io/pause:3.10` |
 | Python | ≥ 3.10 |
-| Installer package | **1.0.8** (stable) |
-| FastAPI app | **1.0.8** |
+| Installer package | **1.2.0** (stable) |
+| FastAPI app | **1.2.0** |
 
 ---
 
@@ -797,4 +815,4 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 
 ## 15. License / project status
 
-Stable release **1.0.8** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer** (`kubeops-install` / `install-installer.sh`), HAProxy VIP helpers, and **systemd-only** control-plane progress (`kubeops-telemetry.timer`) on the installer dashboard. The Ignition zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+Stable release **1.2.0** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation** (`kubeops-ignition iso build`, auto disk pick), HAProxy VIP helpers, and **systemd-only** CP progress on the installer dashboard. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.

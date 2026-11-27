@@ -47,6 +47,7 @@
     if (sidebarBackdrop) sidebarBackdrop.hidden = true;
     if (name === "monitor") refreshProgress();
     if (name === "docs") loadDocs();
+    if (name === "iso") refreshIsoPage();
   }
 
   document.querySelectorAll(".nav-item[data-page]").forEach((btn) => {
@@ -318,6 +319,152 @@
       showStatus(String(err.message || err), false);
     }
   });
+
+  const isoRunEl = document.getElementById("isoRun");
+  const isoDestDeviceEl = document.getElementById("isoDestDevice");
+  const isoBaseIsoEl = document.getElementById("isoBaseIso");
+  const isoDestConsoleEl = document.getElementById("isoDestConsole");
+  const isoToolStatusEl = document.getElementById("isoToolStatus");
+  const isoStatusEl = document.getElementById("isoStatus");
+  const isoResultsEl = document.getElementById("isoResults");
+
+  function showIsoStatus(msg, ok) {
+    if (!isoStatusEl) return;
+    isoStatusEl.textContent = msg;
+    isoStatusEl.classList.add("show");
+    isoStatusEl.classList.toggle("ok", !!ok);
+    isoStatusEl.classList.toggle("err", !ok);
+  }
+
+  function authQuery() {
+    const tok = apiToken();
+    return tok ? `?token=${encodeURIComponent(tok)}` : "";
+  }
+
+  async function refreshIsoPage() {
+    if (!isoRunEl) return;
+    try {
+      const res = await fetch("/api/iso/status", { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(data));
+      const tool = data.tool || {};
+      if (isoToolStatusEl) {
+        if (tool.ok) {
+          isoToolStatusEl.textContent = `Tool: ${tool.version || "coreos-installer"} · base ISO ${
+            data.base_iso_present ? "found" : "MISSING"
+          } at ${data.base_iso || "-"}`;
+        } else {
+          isoToolStatusEl.textContent = `Tool missing: ${tool.error || "install coreos-installer on the host"}`;
+        }
+      }
+      if (isoBaseIsoEl && !isoBaseIsoEl.value && data.base_iso) {
+        isoBaseIsoEl.placeholder = data.base_iso;
+        isoBaseIsoEl.value = data.base_iso_present ? data.base_iso : "";
+      }
+      if (isoDestDeviceEl && data.default_dest_device && !isoDestDeviceEl.dataset.touched) {
+        isoDestDeviceEl.value = data.default_dest_device;
+      }
+      const runs = data.runs || [];
+      const prev = isoRunEl.value;
+      isoRunEl.innerHTML = runs.length
+        ? runs
+            .map((r) => {
+              const label = `${r.id}${r.cluster_name ? " · " + r.cluster_name : ""} · ${
+                (r.nodes || []).length
+              } nodes${(r.iso_files || []).length ? " · isos ready" : ""}`;
+              return `<option value="${r.id}">${label}</option>`;
+            })
+            .join("")
+        : `<option value="">No generate runs with .ign files</option>`;
+      if (prev && [...isoRunEl.options].some((o) => o.value === prev)) {
+        isoRunEl.value = prev;
+      }
+      // Show existing ISOs for selected run
+      const selected = runs.find((r) => r.id === isoRunEl.value);
+      if (selected && (selected.iso_files || []).length) {
+        isoResultsEl.innerHTML = `<p class="hint">Existing ISOs in this run:</p><div>${selected.iso_files
+          .map(
+            (f) =>
+              `<div><a class="btn btn-ghost" href="/api/iso/download/${selected.id}/${f}${authQuery()}">${f}</a></div>`
+          )
+          .join("")}</div>`;
+      } else if (isoResultsEl && !(isoResultsEl.dataset.built === "1")) {
+        isoResultsEl.innerHTML = "";
+      }
+    } catch (err) {
+      showIsoStatus(String(err.message || err), false);
+    }
+  }
+
+  if (isoDestDeviceEl) {
+    isoDestDeviceEl.addEventListener("input", () => {
+      isoDestDeviceEl.dataset.touched = "1";
+    });
+  }
+  if (document.getElementById("isoRefreshBtn")) {
+    document.getElementById("isoRefreshBtn").addEventListener("click", () => {
+      if (isoResultsEl) isoResultsEl.dataset.built = "";
+      refreshIsoPage();
+    });
+  }
+  if (isoRunEl) {
+    isoRunEl.addEventListener("change", () => {
+      if (isoResultsEl) isoResultsEl.dataset.built = "";
+      refreshIsoPage();
+    });
+  }
+  if (document.getElementById("isoBuildBtn")) {
+    document.getElementById("isoBuildBtn").addEventListener("click", async () => {
+      const runId = (isoRunEl && isoRunEl.value) || "";
+      if (!runId) {
+        showIsoStatus("Generate Ignition first, then pick a run.", false);
+        return;
+      }
+      const dest = (isoDestDeviceEl.value || "auto").trim() || "auto";
+      const destOk =
+        dest.toLowerCase() === "auto" ||
+        dest.toLowerCase() === "largest" ||
+        dest.startsWith("/dev/");
+      if (!destOk) {
+        showIsoStatus("Install disk must be auto or a /dev/ path (e.g. /dev/vda).", false);
+        return;
+      }
+      const body = {
+        run_id: runId,
+        dest_device: dest,
+        base_iso: (isoBaseIsoEl.value || "").trim() || null,
+        dest_console: (isoDestConsoleEl.value || "").trim() || null,
+      };
+      try {
+        showIsoStatus(
+          "Building ISOs… this copies the ~1GB live image per node and may take a few minutes.",
+          true
+        );
+        isoResultsEl.innerHTML = "";
+        const res = await fetch("/api/iso/build", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders() },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(formatApiError(data));
+        showIsoStatus(
+          `Built ${data.isos.length} ISO(s) for ${data.run_id} → ${data.dest_device}\n${data.warning || ""}`,
+          true
+        );
+        isoResultsEl.dataset.built = "1";
+        isoResultsEl.innerHTML = (data.isos || [])
+          .map((item) => {
+            const mb = (item.size_bytes / (1024 * 1024)).toFixed(1);
+            const href = `${item.download_url}${authQuery()}`;
+            return `<div class="iso-row"><code>${item.hostname}</code> · ${mb} MiB · <a class="btn btn-ghost" href="${href}">Download ${item.iso}</a></div>`;
+          })
+          .join("");
+      } catch (err) {
+        showIsoStatus(String(err.message || err), false);
+      }
+    });
+  }
 
   // Resume progress panel if a prior generate token is in this browser session
   if (apiToken()) {

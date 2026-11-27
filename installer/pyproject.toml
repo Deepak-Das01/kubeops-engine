@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kubeops-installer"
-version = "1.0.8"
+version = "1.2.0"
 description = "KubeOps Engine Ignition GUI + CLI"
 requires-python = ">=3.10"
 dependencies = [
@@ -27,4 +27,5 @@ kubeops_installer = [
   "bootstrap-cluster.sh",
   "report-progress.sh",
   "kubeops-telemetry-agent.sh",
+  "pick-install-disk.sh",
 ]

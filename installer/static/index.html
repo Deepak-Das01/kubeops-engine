@@ -7,14 +7,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Oxanium:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=23" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar" id="sidebar" aria-label="Main menu">
       <div class="sidebar-brand">
         <div class="sidebar-title">KubeOps <span>Engine</span></div>
-        <p class="sidebar-version">stable <strong>1.0.8</strong></p>
+        <p class="sidebar-version">stable <strong>1.2.0</strong></p>
         <p class="sidebar-tagline">Zero-touch FCOS Ignition for CRI-O, kubeadm, and Calico clusters.</p>
       </div>
       <nav class="side-nav">
@@ -96,7 +96,31 @@
     </div>
 
     <div class="page" id="page-iso" data-page="iso" hidden>
-      <!-- ISO Creation — blank for now -->
+      <div class="panel">
+        <h2>ISO Creation</h2>
+        <p class="hint">Build per-node Fedora CoreOS live ISOs with Ignition embedded. Default install disk is <strong>auto</strong> — at boot the ISO picks the largest non-removable disk (≥20&nbsp;GiB). Override with a fixed <code>/dev/…</code> only if you know the layout. Keep the installer up for artifacts + join-info. Treat ISOs as secrets.</p>
+        <div class="grid-2">
+          <label>Generate run
+            <select id="isoRun"></select>
+          </label>
+          <label>Install disk
+            <input id="isoDestDevice" type="text" value="auto" placeholder="auto or /dev/vda" autocomplete="off" />
+          </label>
+          <label>Base live ISO
+            <input id="isoBaseIso" type="text" placeholder="/var/lib/libvirt/images/fedora-coreos-live.iso" autocomplete="off" />
+          </label>
+          <label>Dest console
+            <input id="isoDestConsole" type="text" value="ttyS0,115200n8" placeholder="ttyS0,115200n8" autocomplete="off" />
+          </label>
+        </div>
+        <p class="hint" id="isoToolStatus">Checking coreos-installer…</p>
+        <div class="row-actions">
+          <button type="button" class="btn btn-ghost" id="isoRefreshBtn">Refresh</button>
+          <button type="button" class="btn btn-primary" id="isoBuildBtn">Build ISOs</button>
+        </div>
+        <div class="status" id="isoStatus"></div>
+        <div class="results" id="isoResults"></div>
+      </div>
     </div>
 
     <div class="page" id="page-monitor" data-page="monitor" hidden>
@@ -115,6 +139,6 @@
     </div>
   </div>
   </div>
-  <script src="/static/app.js?v=17"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>

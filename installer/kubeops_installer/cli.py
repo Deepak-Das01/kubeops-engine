@@ -115,6 +115,57 @@ def cmd_zip(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_iso(args: argparse.Namespace) -> int:
+    from .iso_builder import (
+        DEFAULT_BASE_ISO,
+        DEFAULT_DEST_DEVICE,
+        build_isos_for_dir,
+        coreos_installer_version,
+        find_coreos_installer,
+        list_generate_dirs,
+        resolve_generate_dir,
+    )
+
+    if args.iso_command == "list":
+        for row in list_generate_dirs():
+            isos = ",".join(row["iso_files"]) or "-"
+            print(
+                f"{row['id']}\tcluster={row['cluster_name'] or '-'}\t"
+                f"nodes={','.join(row['nodes'])}\tisos={isos}"
+            )
+        return 0
+
+    if args.iso_command == "status":
+        try:
+            exe = find_coreos_installer(args.coreos_installer)
+            ver = coreos_installer_version(exe)
+            print(f"coreos-installer: {ver} ({exe})")
+        except Exception as e:  # noqa: BLE001
+            print(f"coreos-installer: missing ({e})")
+            return 1
+        base = Path(args.base_iso) if args.base_iso else DEFAULT_BASE_ISO
+        print(f"base_iso: {base} ({'ok' if base.is_file() else 'MISSING'})")
+        print(f"default_dest_device: {DEFAULT_DEST_DEVICE}  (auto = largest suitable disk at boot)")
+        return 0 if base.is_file() else 1
+
+    # build
+    gen = resolve_generate_dir(args.run or None)
+    if args.dir:
+        gen = Path(args.dir)
+    results = build_isos_for_dir(
+        gen,
+        base_iso=Path(args.base_iso) if args.base_iso else None,
+        dest_device=args.dest_device or "auto",
+        hostnames=args.node or None,
+        coreos_installer=args.coreos_installer,
+        dest_console=(args.dest_console or None),
+    )
+    for r in results:
+        mb = r.size_bytes / (1024 * 1024)
+        print(f"wrote {r.iso} ({mb:.1f} MiB) dest={r.dest_device}")
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     os.environ["KUBEOPS_SERVE_DIR"] = str(Path(args.dir).resolve())
     # Load API token from generate output if not already set
@@ -221,6 +272,51 @@ def build_parser() -> argparse.ArgumentParser:
     z.add_argument("--dir", required=True)
     z.add_argument("--output", default=None)
     z.set_defaults(func=cmd_zip)
+
+    iso = sub.add_parser(
+        "iso",
+        help="Build per-node FCOS live ISOs with embedded Ignition (unattended install)",
+    )
+    iso_sub = iso.add_subparsers(dest="iso_command", required=True)
+    iso_list = iso_sub.add_parser("list", help="List generate dirs with .ign files")
+    iso_list.set_defaults(func=cmd_iso)
+    iso_status = iso_sub.add_parser("status", help="Check coreos-installer + base ISO")
+    iso_status.add_argument("--base-iso", default=None)
+    iso_status.add_argument("--coreos-installer", default=None)
+    iso_status.set_defaults(func=cmd_iso)
+    iso_build = iso_sub.add_parser(
+        "build",
+        help="Customize base live ISO per node (.ign → .iso with --dest-device)",
+    )
+    iso_build.add_argument(
+        "--run",
+        default=None,
+        help="generate id under installer/output/ (default: newest)",
+    )
+    iso_build.add_argument("--dir", default=None, help="explicit generate directory")
+    iso_build.add_argument(
+        "--base-iso",
+        default=None,
+        help="FCOS live ISO path (default: KUBEOPS_BASE_ISO or libvirt images)",
+    )
+    iso_build.add_argument(
+        "--dest-device",
+        default="auto",
+        help="auto (default: largest suitable disk at boot) or fixed /dev/vda|/dev/sda|...",
+    )
+    iso_build.add_argument(
+        "--node",
+        action="append",
+        default=[],
+        help="hostname to build (repeatable; default: all .ign in dir)",
+    )
+    iso_build.add_argument(
+        "--dest-console",
+        default="ttyS0,115200n8",
+        help="console for installed system (empty string to skip)",
+    )
+    iso_build.add_argument("--coreos-installer", default=None)
+    iso_build.set_defaults(func=cmd_iso)
 
     s = sub.add_parser("serve", help="HTTP-serve .ign files for ISO installs")
     s.add_argument("--dir", required=True)
