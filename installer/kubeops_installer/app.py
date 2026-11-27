@@ -12,9 +12,17 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import __version__
 from .generator import DEFAULT_OUTPUT, find_butane, generate, zip_output
 from .mirror import ARTIFACTS_DIR, artifact_status, ensure_artifacts
 from .models import ClusterSpec, NodeSpec
+from .progress import (
+    clear_progress,
+    load_progress,
+    mark_ignition_fetched,
+    progress_summary,
+    upsert_progress,
+)
 from .security import auth_enabled, generate_api_token, require_api_token
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -45,6 +53,20 @@ class JoinInfo(BaseModel):
     ca_cert_hash: str = ""
     k8s_version: str | None = None
     published_at: str | None = None
+
+
+class NodeProgressUpdate(BaseModel):
+    hostname: str | None = None
+    role: str | None = None
+    bootstrap: str | None = None
+    ip: str | None = None
+    phase: str | None = None
+    percent: int | None = None
+    detail: str | None = None
+    markers: dict[str, bool] | None = None
+    conditions: dict[str, Any] | None = None
+    last_error: str | None = None
+    source: str = "agent"
 
 
 def _pick_port(preferred: int = 8787) -> int:
@@ -103,7 +125,7 @@ def _resolve_under(base: Path, name: str) -> Path:
 
 
 def create_app(serve_dir: Path | None = None) -> FastAPI:
-    app = FastAPI(title="KubeOps Engine Ignition Installer", version="0.4.0")
+    app = FastAPI(title="KubeOps Engine Ignition Installer", version=__version__)
     state: dict = {"latest_dir": None, "serve_dir": serve_dir}
     _ensure_host_api_token()
 
@@ -125,8 +147,11 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict:
+        summary = progress_summary()
         return {
             "ok": True,
+            "version": __version__,
+            "release": "stable",
             "butane": bool(find_butane()),
             "latest": str(state["latest_dir"]) if state["latest_dir"] else None,
             "join_info": _load_join_info() is not None,
@@ -136,7 +161,54 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 for k, v in artifact_status().items()
                 if k != "checksums"  # keep health payload small / non-sensitive
             },
+            **summary,
         }
+
+    @app.get("/api/cluster/progress", dependencies=[Depends(require_api_token)])
+    def get_progress() -> dict:
+        return load_progress()
+
+    @app.delete("/api/cluster/progress", dependencies=[Depends(require_api_token)])
+    def delete_progress() -> dict:
+        clear_progress()
+        return {"ok": True}
+
+    def _upsert_node_progress(hostname: str, body: NodeProgressUpdate) -> dict:
+        host = (body.hostname or hostname).strip()
+        if not host:
+            raise HTTPException(400, "hostname required")
+        try:
+            node = upsert_progress(
+                host,
+                phase=body.phase,
+                percent=body.percent,
+                detail=body.detail,
+                role=body.role,
+                bootstrap=body.bootstrap,
+                ip=body.ip,
+                markers=body.markers,
+                conditions=body.conditions,
+                last_error=body.last_error,
+                source=body.source or "agent",
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"ok": True, "node": node}
+
+    @app.put(
+        "/api/cluster/nodes/{hostname}/progress",
+        dependencies=[Depends(require_api_token)],
+    )
+    def put_node_progress(hostname: str, body: NodeProgressUpdate) -> dict:
+        return _upsert_node_progress(hostname, body)
+
+    # Busybox wget in the progress static pod only supports POST
+    @app.post(
+        "/api/cluster/nodes/{hostname}/progress",
+        dependencies=[Depends(require_api_token)],
+    )
+    def post_node_progress(hostname: str, body: NodeProgressUpdate) -> dict:
+        return _upsert_node_progress(hostname, body)
 
     @app.post("/api/artifacts/ensure", dependencies=[Depends(require_api_token)])
     def api_ensure_artifacts(k8s_version: str = "v1.31.4") -> dict:
@@ -236,6 +308,7 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 "auth_required": True,
                 "api_token": api_token,
                 "artifacts": artifact_status(req.k8s_version),
+                "progress": load_progress(),
             }
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=str(e)) from e
@@ -273,6 +346,11 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
         path = _resolve_under(base, name)
         if not path.is_file() or path.suffix != ".ign":
             raise HTTPException(404, f"{name} not found")
+        # First successful /ign GET = install started for that CP
+        try:
+            mark_ignition_fetched(name)
+        except Exception:  # noqa: BLE001
+            pass
         return FileResponse(path, media_type="application/vnd.coreos.ignition+json")
 
     @app.middleware("http")

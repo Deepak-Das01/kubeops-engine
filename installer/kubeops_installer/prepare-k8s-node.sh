@@ -36,6 +36,14 @@ if [ -f /etc/kubeops/cluster.env ]; then
   set +a
 fi
 
+kubeops_progress() {
+  if [ -x /usr/local/bin/report-progress.sh ]; then
+    /usr/local/bin/report-progress.sh "$@" || true
+  fi
+}
+
+kubeops_progress preparing 15 "prepare-k8s-node started"
+
 K8S_VER="${KUBEOPS_K8S_VERSION:-v1.31.4}"
 if [ -f /etc/kubeops/k8s-version ]; then
   K8S_VER="$(tr -d ' \n' </etc/kubeops/k8s-version)"
@@ -139,16 +147,20 @@ rpm -q cri-o >/dev/null 2>&1 || NEED_OSTREE=1
 command -v conntrack >/dev/null 2>&1 || NEED_OSTREE=1
 if [ "$NEED_OSTREE" = "1" ]; then
   echo "layering cri-o via rpm-ostree (will reboot)"
+  kubeops_progress preparing 25 "rpm-ostree install cri-o (reboot upcoming)"
   rpm-ostree install -y cri-o cri-tools conntrack-tools
   touch /var/lib/k8s-needs-reboot
 fi
 
 if [ -f /var/lib/k8s-needs-reboot ]; then
   rm -f /var/lib/k8s-needs-reboot
+  kubeops_progress preparing 28 "rebooting after rpm-ostree layer"
   # Do not write MARKER yet — continue after reboot
   systemctl reboot
   exit 0
 fi
+
+kubeops_progress preparing 35 "fetching CNI plugins and kube binaries"
 
 # CNI plugins
 if [ ! -x /opt/cni/bin/loopback ]; then
@@ -285,6 +297,7 @@ cat > /etc/systemd/system/crio.service.d/10-nowatchdog.conf <<'EOF'
 WatchdogSec=0
 EOF
 
+kubeops_progress preparing 40 "starting CRI-O and enabling kubelet"
 systemctl daemon-reload
 systemctl enable --now crio
 systemctl enable kubelet
@@ -300,4 +313,5 @@ done
 systemctl is-active crio
 
 touch "$MARKER"
+kubeops_progress prepared 45 "prepare-k8s-node complete (CRI-O ready)"
 echo "prepare-k8s-node (cri-o) complete"

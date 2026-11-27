@@ -7,6 +7,7 @@ from pathlib import Path
 
 import uvicorn
 
+from . import __version__
 from .generator import DEFAULT_OUTPUT, find_butane, generate, zip_output
 from .mirror import artifact_status, ensure_artifacts
 from .models import ClusterSpec, DEFAULT_POD_CIDR, NodeSpec
@@ -132,6 +133,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="kubeops-ignition",
         description="KubeOps Engine Ignition generator (CLI)",
+    )
+    p.add_argument(
+        "--version",
+        action="version",
+        version=f"kubeops-installer {__version__} (stable)",
     )
     sub = p.add_subparsers(dest="command", required=True)
 

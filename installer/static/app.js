@@ -7,6 +7,81 @@
   const statusEl = document.getElementById("status");
   const resultsEl = document.getElementById("results");
   const downloadLink = document.getElementById("downloadLink");
+  const progressPanel = document.getElementById("progressPanel");
+  const progressList = document.getElementById("progressList");
+  let progressTimer = null;
+
+  function apiToken() {
+    try {
+      return sessionStorage.getItem("kubeops_api_token") || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function authHeaders() {
+    const tok = apiToken();
+    return tok ? { Authorization: `Bearer ${tok}` } : {};
+  }
+
+  function renderProgress(data) {
+    const nodes = (data && data.nodes) || {};
+    const rows = Object.values(nodes).sort((a, b) =>
+      String(a.hostname).localeCompare(String(b.hostname))
+    );
+    if (!rows.length) {
+      progressPanel.hidden = true;
+      return;
+    }
+    progressPanel.hidden = false;
+    progressList.innerHTML = rows
+      .map((n) => {
+        const phase = n.phase || "pending";
+        const pct = Math.max(0, Math.min(100, Number(n.percent) || 0));
+        const cond = n.conditions || {};
+        const chips = ["kubelet", "apiserver", "etcd", "cni_pods", "node_ready"]
+          .map((k) => {
+            const on = cond[k] === true || cond[k] === "true";
+            return `<span class="${on ? "on" : "off"}">${k}:${on ? "on" : "off"}</span>`;
+          })
+          .join("");
+        const err = n.last_error
+          ? `<p class="progress-detail" style="color:var(--danger)">${n.last_error}</p>`
+          : "";
+        return `
+          <div class="progress-row">
+            <div class="progress-head">
+              <span class="host">${n.hostname}${n.ip ? " · " + n.ip : ""}${n.bootstrap ? " · " + n.bootstrap : ""}</span>
+              <span class="phase-badge ${phase}">${phase}</span>
+              <span class="meta">${pct}% · ${n.updated_at || ""}</span>
+            </div>
+            <div class="progress-bar"><span style="width:${pct}%"></span></div>
+            <p class="progress-detail">${n.detail || ""}</p>
+            <div class="progress-conditions">${chips}</div>
+            ${err}
+          </div>`;
+      })
+      .join("");
+  }
+
+  async function refreshProgress() {
+    const tok = apiToken();
+    if (!tok) return;
+    try {
+      const res = await fetch("/api/cluster/progress", { headers: authHeaders() });
+      if (!res.ok) return;
+      const data = await res.json();
+      renderProgress(data);
+    } catch (_) {
+      /* ignore poll errors */
+    }
+  }
+
+  function startProgressPolling() {
+    refreshProgress();
+    if (progressTimer) clearInterval(progressTimer);
+    progressTimer = setInterval(refreshProgress, 3000);
+  }
 
   function showStatus(msg, ok) {
     statusEl.textContent = msg;
@@ -173,8 +248,17 @@
         ${tokHint}
         <div>${urls}</div>
       `;
+      if (data.progress) {
+        renderProgress(data.progress);
+      }
+      startProgressPolling();
     } catch (err) {
       showStatus(String(err.message || err), false);
     }
   });
+
+  // Resume progress panel if a prior generate token is in this browser session
+  if (apiToken()) {
+    startProgressPolling();
+  }
 })();

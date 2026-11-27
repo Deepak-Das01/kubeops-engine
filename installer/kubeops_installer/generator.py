@@ -17,6 +17,9 @@ from .security import generate_api_token
 PACKAGE_DIR = Path(__file__).resolve().parent
 PREPARE_SCRIPT = PACKAGE_DIR / "prepare-k8s-node.sh"
 BOOTSTRAP_SCRIPT = PACKAGE_DIR / "bootstrap-cluster.sh"
+REPORT_PROGRESS_SCRIPT = PACKAGE_DIR / "report-progress.sh"
+PROGRESS_AGENT_SCRIPT = PACKAGE_DIR / "kubeops-telemetry-agent.sh"
+PROGRESS_STATIC_SCRIPT = PACKAGE_DIR / "kubeops-telemetry-static.sh"
 INSTALLER_ROOT = PACKAGE_DIR.parent
 DEFAULT_OUTPUT = INSTALLER_ROOT / "output"
 
@@ -95,6 +98,14 @@ def render_cluster_env(
         f"KUBEOPS_ARTIFACT_CHECKSUMS='{checksums_json}'",
         "KUBEOPS_REQUIRE_JOIN_CA_HASH=1",
     ]
+    # Progress URL for CP telemetry (derived from join-info base)
+    if role == "control-plane" and spec.join_info_url:
+        base = spec.join_info_url.rstrip("/")
+        if base.endswith("/api/cluster/join-info"):
+            base = base[: -len("/api/cluster/join-info")]
+        lines.append(
+            f"KUBEOPS_PROGRESS_URL={base}/api/cluster/nodes/{hostname}/progress"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -111,6 +122,9 @@ def render_butane(
     keys_yaml = "\n".join(f'        - "{_yaml_escape(k)}"' for k in spec.ssh_keys)
     script_b64 = _b64(_load_prepare_script(spec.k8s_version))
     bootstrap_b64 = _b64(BOOTSTRAP_SCRIPT.read_text(encoding="utf-8"))
+    report_b64 = _b64(REPORT_PROGRESS_SCRIPT.read_text(encoding="utf-8"))
+    agent_b64 = _b64(PROGRESS_AGENT_SCRIPT.read_text(encoding="utf-8"))
+    static_b64 = _b64(PROGRESS_STATIC_SCRIPT.read_text(encoding="utf-8"))
 
     password_block = ""
     if spec.password:
@@ -159,6 +173,52 @@ def render_butane(
         RestartSec=30
         [Install]
         WantedBy=multi-user.target
+"""
+
+    # CP-only progress agent + scripts
+    progress_files = ""
+    progress_units = ""
+    if role == "control-plane":
+        progress_files = f"""
+    - path: /usr/local/bin/report-progress.sh
+      mode: 0755
+      contents:
+        source: data:text/plain;base64,{report_b64}
+    - path: /usr/local/bin/kubeops-telemetry-agent.sh
+      mode: 0755
+      contents:
+        source: data:text/plain;base64,{agent_b64}
+    - path: /usr/local/bin/kubeops-telemetry-static.sh
+      mode: 0755
+      contents:
+        source: data:text/plain;base64,{static_b64}
+"""
+        progress_units = """
+    - name: kubeops-telemetry.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=KubeOps Engine CP telemetry reporter
+        After=network-online.target
+        Wants=network-online.target
+        ConditionPathExists=/etc/kubeops/cluster.env
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/bin/kubeops-telemetry-agent.sh
+        [Install]
+        WantedBy=multi-user.target
+    - name: kubeops-telemetry.timer
+      enabled: true
+      contents: |
+        [Unit]
+        Description=KubeOps Engine CP telemetry poll timer
+        [Timer]
+        OnBootSec=20s
+        OnUnitActiveSec=15s
+        AccuracySec=5s
+        Unit=kubeops-telemetry.service
+        [Install]
+        WantedBy=timers.target
 """
 
     return f"""variant: fcos
@@ -215,7 +275,7 @@ storage:
       mode: 0755
       contents:
         source: data:text/plain;base64,{bootstrap_b64}
-systemd:
+{progress_files}systemd:
   units:
     - name: prepare-k8s-node.service
       enabled: true
@@ -233,7 +293,7 @@ systemd:
         RestartSec=20
         [Install]
         WantedBy=multi-user.target
-{bootstrap_unit}    - name: zincati.service
+{bootstrap_unit}{progress_units}    - name: zincati.service
       mask: true
 """
 
@@ -382,6 +442,29 @@ def generate(
     (out_dir / "manifest.json").write_text(
         json.dumps({"files": files}, indent=2) + "\n", encoding="utf-8"
     )
+
+    # Seed CP progress rows for the dashboard (pending until /ign fetch)
+    try:
+        from .progress import seed_progress
+
+        primary = _primary_hostname(spec)
+        seed_nodes = []
+        for n in spec.nodes:
+            if n.role != "control-plane":
+                continue
+            boot = "primary" if n.hostname == primary else "secondary"
+            seed_nodes.append(
+                {
+                    "hostname": n.hostname,
+                    "role": n.role,
+                    "ip": n.ip or "",
+                    "bootstrap": boot,
+                }
+            )
+        seed_progress(seed_nodes)
+    except Exception:  # noqa: BLE001
+        pass
+
     return out_dir
 
 

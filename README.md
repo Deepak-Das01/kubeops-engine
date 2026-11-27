@@ -1,6 +1,6 @@
 # KubeOps Engine
 
-**Product version:** installer `0.4.0` · API `0.4.0`  
+**Product version:** **1.0.7** (stable)  
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
@@ -63,7 +63,7 @@ kubeops-engine/
 ├── README.md                 # This product document
 ├── k8snet.xml                # Libvirt NAT network definition
 ├── installer/                # Product core: GUI + CLI + API + scripts embedded in Ignition
-│   ├── pyproject.toml        # Package kubeops-installer 0.4.0 · entrypoint kubeops-ignition
+│   ├── pyproject.toml        # Package kubeops-installer 1.0.7 · entrypoint kubeops-ignition
 │   ├── requirements.txt
 │   ├── static/               # Web UI (index.html, app.js, styles.css)
 │   ├── artifacts/            # Host mirror (downloaded; gitignored)
@@ -73,10 +73,12 @@ kubeops-engine/
 │       ├── generator.py      # Butane render + butane compile + cluster.json
 │       ├── mirror.py         # Prefetch kube/CNI artifacts + SHA-256
 │       ├── security.py       # API Bearer / ?token= helpers
+│       ├── progress.py       # CP progress store for dashboard
 │       ├── app.py            # FastAPI GUI + join-info + /ign + /artifacts
 │       ├── cli.py            # kubeops-ignition CLI
 │       ├── prepare-k8s-node.sh
-│       └── bootstrap-cluster.sh
+│       ├── bootstrap-cluster.sh
+│       └── report-progress.sh / kubeops-telemetry-*.sh
 ├── bin/                      # Copies of prepare/bootstrap for host/legacy use
 ├── scripts/                  # Host helpers (cleanup → KVM → VMs → HAProxy VIP → legacy)
 ├── butane/ / ignition/       # Legacy static Butane/Ignition (pre-generator)
@@ -312,6 +314,7 @@ With auto-bootstrap Ignition, **prefer GUI/CLI generate + keep `:8787` up**; `03
 | Zincati masked | Yes | Stable lab OS during runs |
 | Optional core password | Yes | SHA-512 via crypt |
 | Host HAProxy VIP script | Yes | `scripts/04-setup-haproxy-vip.sh` |
+| CP progress dashboard | Yes | Hybrid systemd + `kubeops-telemetry` static pod → `/api/cluster/progress` |
 | Legacy SSH bootstrap script | Yes | Optional; not needed for zero-touch |
 | Host KVM setup scripts | Yes | Ubuntu-oriented lab bootstrap |
 
@@ -352,6 +355,15 @@ With auto-bootstrap Ignition, **prefer GUI/CLI generate + keep `:8787` up**; `03
 3. Artifact mirror populated (`kubeops-ignition artifacts` or GUI generate).  
 4. **HAProxy (or other LB) on `control_plane_endpoint`** — see **§6** (`192.168.200.5:6443` → all CP `:6443`). Must be up **before** secondary joins.  
 5. FCOS live ISO + optional rootfs HTTP for `coreos.live.rootfs_url`.
+
+### Control-plane progress (dashboard)
+
+After generate, the UI **Progress** panel lists each CP as `pending`. The installer learns install started when the live ISO fetches `/ign/<host>.ign` (`ignition_fetched`). Guests then report via:
+
+1. **systemd** `kubeops-telemetry.timer` + prepare/bootstrap hooks (`report-progress.sh`)
+2. **static pod** `kubeops-telemetry` in namespace `kubeops-telemetry` (`/etc/kubernetes/manifests/kubeops-telemetry.yaml`) after kubeadm
+
+API (auth required): `GET|DELETE /api/cluster/progress`, `PUT /api/cluster/nodes/{hostname}/progress`. Keep `:8787` up for the whole window.
 
 ---
 
@@ -594,8 +606,8 @@ Guest `cluster.env` keys include:
 | Butane document | variant `fcos` · version `1.5.0` |
 | Pause image | `registry.k8s.io/pause:3.10` |
 | Python | ≥ 3.10 |
-| Installer package | **0.4.0** |
-| FastAPI app | **0.4.0** |
+| Installer package | **1.0.7** (stable) |
+| FastAPI app | **1.0.7** |
 
 ---
 
@@ -669,4 +681,4 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 
 ## 15. License / project status
 
-Lab / engineering product for automated FCOS + kubeadm clusters. Package version `0.4.0` with production-oriented installer auth and artifact pinning. The Ignition zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+Stable release **1.0.7** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, and **kubeops-telemetry** control-plane progress on the installer dashboard. The Ignition zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.

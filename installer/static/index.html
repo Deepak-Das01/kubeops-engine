@@ -7,12 +7,13 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Oxanium:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
 </head>
 <body>
   <div class="app">
     <section class="hero" id="hero">
       <h1 class="brand">KubeOps <span>Engine</span></h1>
+      <p class="release">stable <strong>1.0.7</strong></p>
       <p>Build Fedora CoreOS Ignition for zero-touch clusters — CRI-O, kubeadm, Calico, and auto join after first boot.</p>
     </section>
 
@@ -80,8 +81,14 @@
         <div class="status" id="status"></div>
         <div class="results" id="results"></div>
       </div>
+
+      <div class="panel progress-panel" id="progressPanel" hidden>
+        <h2>Control-plane progress</h2>
+        <p class="hint">Live timeline for CP nodes. Starts at <code>pending</code>; flips to <code>ignition_fetched</code> when the ISO downloads Ignition, then guest reporters refine phases through Ready.</p>
+        <div class="progress-list" id="progressList"></div>
+      </div>
     </section>
   </div>
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>
