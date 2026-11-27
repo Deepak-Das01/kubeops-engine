@@ -15,7 +15,8 @@ KubeOps Engine turns an Ubuntu KVM host into a self-bootstrapping Kubernetes lab
 | **What it is** | End-to-end lab stack: Ignition generator + HTTP serve/API + node prepare/bootstrap scripts + optional host KVM helpers |
 | **What it installs** | Kubernetes control-plane(s) and workers on Fedora CoreOS guests |
 | **Runtime on nodes** | CRI-O + kubelet + kubeadm |
-| **Default CNI** | Calico (`v3.29.1`); Flannel (`v0.26.1`) optional |
+| **Default CNI** | Calico (`v3.29.1`) in **`kubeops-cni`**; Flannel optional (same NS) |
+| **Cluster DNS** | CoreDNS relocated to **`kubeops-dns`** (keeps `kube-dns` ClusterIP) |
 | **Default Kubernetes** | `v1.31.4` (configurable) |
 | **Install method** | FCOS live ISO + `coreos.inst.ignition_url` |
 | **Zero-touch** | After Ignition, `prepare-k8s-node.service` then `kubeops-bootstrap.service` run init/join/CNI |
@@ -228,7 +229,8 @@ Logs to `/var/log/kubeops-bootstrap.log`.
 | Primary | `kubeadm config images pull` → `kubeadm init` with `--upload-certs`, fixed token/cert-key, advertise IP, pod CIDR, CRI-O socket |
 | Retries | Init/join up to **5** attempts with `kubeadm reset` between failures |
 | Flexvolume | Remap controller-manager hostPath from `/usr/libexec/.../volume/exec` → `/var/lib/kubelet/volumeplugins` (FCOS-safe) |
-| CNI | Apply Calico or Flannel; patch pod CIDR in manifest |
+| CNI | Apply Calico or Flannel into **`kubeops-cni`**; patch pod CIDR |
+| DNS | Relocate CoreDNS + `kube-dns` Service into **`kubeops-dns`** |
 | Publish | `PUT` join-info JSON to installer API (token, cert key, CA hash, endpoint) |
 | Secondaries / workers | Poll join-info (or fall back to VIP + embedded token when API ready); `kubeadm join` |
 | Marker | `/var/lib/k8s-bootstrapped` |
