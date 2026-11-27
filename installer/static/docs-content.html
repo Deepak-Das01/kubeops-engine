@@ -1,7 +1,7 @@
 <article class="docs">
   <header class="docs-hero">
     <h1>KubeOps Engine — Product Documentation</h1>
-    <p class="docs-meta">Version <strong>1.2.0</strong> (stable) · Enterprise operations reference · Last aligned with systemd installer + systemd-only CP telemetry</p>
+    <p class="docs-meta">Version <strong>1.2.0</strong> (stable) · Enterprise operations reference · Ignition + ISO Creation · systemd installer · systemd-only CP telemetry</p>
   </header>
 
   <nav class="docs-toc" aria-label="Documentation contents">
@@ -13,22 +13,24 @@
       <li><a href="#doc-host-install">4. Host installation</a></li>
       <li><a href="#doc-kubeops-install">5. CLI — kubeops-install</a></li>
       <li><a href="#doc-kubeops-ignition">6. CLI — kubeops-ignition</a></li>
-      <li><a href="#doc-gui">7. Web UI (Ignition configs)</a></li>
-      <li><a href="#doc-api">8. HTTP API reference</a></li>
-      <li><a href="#doc-auth">9. Authentication &amp; secrets</a></li>
-      <li><a href="#doc-artifacts">10. Artifact mirror</a></li>
-      <li><a href="#doc-haproxy">11. HAProxy API VIP</a></li>
-      <li><a href="#doc-lifecycle">12. Zero-touch lifecycle</a></li>
-      <li><a href="#doc-prepare">13. Guest prepare (prepare-k8s-node)</a></li>
-      <li><a href="#doc-bootstrap">14. Guest bootstrap (bootstrap-cluster)</a></li>
-      <li><a href="#doc-telemetry">15. Progress telemetry</a></li>
-      <li><a href="#doc-namespaces">16. Cluster namespaces</a></li>
-      <li><a href="#doc-env">17. Environment variables</a></li>
-      <li><a href="#doc-versions">18. Version matrix</a></li>
-      <li><a href="#doc-ops">19. Operations &amp; verification</a></li>
-      <li><a href="#doc-security">20. Security controls</a></li>
-      <li><a href="#doc-troubleshoot">21. Troubleshooting</a></li>
-      <li><a href="#doc-ui-map">22. UI navigation map</a></li>
+      <li><a href="#doc-iso">7. ISO Creation (Ignition-embedded)</a></li>
+      <li><a href="#doc-gui">8. Web UI</a></li>
+      <li><a href="#doc-api">9. HTTP API reference</a></li>
+      <li><a href="#doc-auth">10. Authentication &amp; secrets</a></li>
+      <li><a href="#doc-artifacts">11. Artifact mirror</a></li>
+      <li><a href="#doc-haproxy">12. HAProxy API VIP</a></li>
+      <li><a href="#doc-lifecycle">13. Zero-touch lifecycle</a></li>
+      <li><a href="#doc-prepare">14. Guest prepare (prepare-k8s-node)</a></li>
+      <li><a href="#doc-bootstrap">15. Guest bootstrap (bootstrap-cluster)</a></li>
+      <li><a href="#doc-telemetry">16. Progress telemetry</a></li>
+      <li><a href="#doc-namespaces">17. Cluster namespaces</a></li>
+      <li><a href="#doc-env">18. Environment variables</a></li>
+      <li><a href="#doc-versions">19. Version matrix</a></li>
+      <li><a href="#doc-ops">20. Operations &amp; verification</a></li>
+      <li><a href="#doc-security">21. Security controls</a></li>
+      <li><a href="#doc-troubleshoot">22. Troubleshooting</a></li>
+      <li><a href="#doc-ui-map">23. UI navigation map</a></li>
+      <li><a href="#doc-examples">24. Example command cookbook</a></li>
     </ol>
   </nav>
 
@@ -44,7 +46,7 @@
         <tr><td>Default CNI</td><td>Calico v3.29.1 in namespace <code>kubeops-cni</code> (Flannel optional)</td></tr>
         <tr><td>Cluster DNS</td><td>CoreDNS relocated to <code>kubeops-dns</code> (preserves <code>kube-dns</code> ClusterIP)</td></tr>
         <tr><td>Default Kubernetes</td><td>v1.31.4 (configurable)</td></tr>
-        <tr><td>Install method</td><td>FCOS live ISO + <code>coreos.inst.ignition_url</code></td></tr>
+        <tr><td>Install method</td><td>(A) live ISO + <code>coreos.inst.ignition_url</code> · (B) customized ISO with embedded Ignition + <strong>auto disk pick</strong></td></tr>
         <tr><td>HA</td><td>Shared control-plane endpoint (host HAProxy VIP) + join-info API</td></tr>
         <tr><td>Installer package</td><td><code>kubeops-installer</code> 1.2.0</td></tr>
       </tbody>
@@ -88,6 +90,9 @@ FCOS guests
         <tr><td><code>scripts/01-host-kvm-setup.sh</code></td><td>KVM / libvirt / Butane</td></tr>
         <tr><td><code>scripts/04-setup-haproxy-vip.sh</code></td><td>API VIP + HAProxy</td></tr>
         <tr><td><code>scripts/05-setup-installer-service.sh</code></td><td>Same as install-installer.sh</td></tr>
+        <tr><td><code>scripts/06-install-coreos-installer.sh</code></td><td>Install host <code>coreos-installer</code> for ISO Creation</td></tr>
+        <tr><td><code>installer/kubeops_installer/iso_builder.py</code></td><td>ISO customize wrapper</td></tr>
+        <tr><td><code>installer/kubeops_installer/pick-install-disk.sh</code></td><td>Pre-install auto disk picker</td></tr>
         <tr><td><code>k8snet.xml</code></td><td>Libvirt NAT network definition</td></tr>
       </tbody>
     </table>
@@ -165,6 +170,9 @@ kubeops-install status</pre>
       <thead><tr><th>Subcommand</th><th>Purpose</th></tr></thead>
       <tbody>
         <tr><td><code>generate</code></td><td>Build per-node <code>.bu</code>/<code>.ign</code>, <code>cluster.json</code>, secrets side-files, <code>install-hints.txt</code></td></tr>
+        <tr><td><code>iso status</code></td><td>Check <code>coreos-installer</code> + base live ISO</td></tr>
+        <tr><td><code>iso list</code></td><td>List generate runs with <code>.ign</code> / <code>.iso</code></td></tr>
+        <tr><td><code>iso build</code></td><td>Build per-node Ignition-embedded live ISOs (<code>dest=auto</code> default)</td></tr>
         <tr><td><code>artifacts</code></td><td>Prefetch kube/CNI binaries into <code>installer/artifacts</code></td></tr>
         <tr><td><code>serve</code></td><td>HTTP-serve a generate output dir (optional if systemd installer already running)</td></tr>
         <tr><td><code>zip</code></td><td>Zip an output directory (excludes secret side-files)</td></tr>
@@ -198,24 +206,79 @@ kubeops-install status</pre>
         <tr><td><code>.api-token</code></td><td>0600 host token file</td></tr>
         <tr><td><code>install-hints.txt</code></td><td>ISO kernel args with <code>?token=</code> URLs</td></tr>
         <tr><td><code>manifest.json</code> / zip</td><td>File list; zip excludes secrets</td></tr>
+        <tr><td><code>{hostname}.iso</code></td><td>Optional customized live ISO from ISO Creation</td></tr>
       </tbody>
     </table>
   </section>
 
+  <section id="doc-iso">
+    <h2>7. ISO Creation (Ignition-embedded)</h2>
+    <p>Build per-node Fedora CoreOS live ISOs with Ignition already embedded via <code>coreos-installer iso customize</code>. Booting the ISO installs to disk unattended, reboots, then prepare/bootstrap starts. Preferred for <strong>VMware</strong> and <strong>Proxmox</strong> where typing kernel Ignition URLs is awkward.</p>
+    <h3>7.1 Prerequisites</h3>
+    <pre class="docs-pre">sudo /root/kubeops-engine/scripts/06-install-coreos-installer.sh
+# Base live ISO (default):
+#   /var/lib/libvirt/images/fedora-coreos-live.iso
+#   or: export KUBEOPS_BASE_ISO=/path/to/fedora-coreos-*-live.x86_64.iso
+kubeops-ignition iso status</pre>
+    <h3>7.2 Disk selection</h3>
+    <table>
+      <thead><tr><th>Mode</th><th>Value</th><th>Behavior</th></tr></thead>
+      <tbody>
+        <tr><td><strong>auto</strong> (default)</td><td><code>auto</code></td><td>Pre-install script picks the <strong>largest non-removable disk ≥ 20&nbsp;GiB</strong> at boot (works across <code>/dev/vda</code>, <code>/dev/sda</code>, <code>/dev/nvme0n1</code>)</td></tr>
+        <tr><td>Fixed</td><td><code>/dev/vda</code>, <code>/dev/sda</code>, …</td><td>Pin a known device (KVM often <code>/dev/vda</code>)</td></tr>
+      </tbody>
+    </table>
+    <p>With multiple large disks, auto wipes the largest — use fixed if that is unsafe.</p>
+    <h3>7.3 CLI examples</h3>
+    <pre class="docs-pre">kubeops-ignition iso list
+kubeops-ignition iso build --run 20261127-kubeops-ha
+kubeops-ignition iso build --run 20261127-kubeops-ha --node c01.kubeops.com
+kubeops-ignition iso build --run 20261127-kubeops-ha --dest-device /dev/vda</pre>
+    <h3>7.4 API examples</h3>
+    <pre class="docs-pre">TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:8787/api/iso/status | jq
+
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"run_id":"20261127-kubeops-ha","dest_device":"auto"}' \
+  http://127.0.0.1:8787/api/iso/build | jq
+
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  -o c01.kubeops.com.iso \
+  "http://127.0.0.1:8787/api/iso/download/20261127-kubeops-ha/c01.kubeops.com.iso"</pre>
+    <h3>7.5 VMware / Proxmox boot notes</h3>
+    <ol>
+      <li>Generate Ignition with a <code>serve-base</code> / serve host that the guest can reach (often the Ubuntu host LAN IP, e.g. <code>http://192.168.222.142:8787</code>).</li>
+      <li>Build ISOs (<code>dest=auto</code>) and download each <code>{hostname}.iso</code>.</li>
+      <li>Attach ISO as CD/DVD; give the VM a single large disk; boot from CD once.</li>
+      <li>Keep <code>kubeops-installer.service</code> running for artifacts + join-info.</li>
+      <li>After reboot, SSH as <code>core</code> with the private key matching the generate SSH public key.</li>
+    </ol>
+    <pre class="docs-pre">ssh -i /root/kubeops-engine/ssh/id_ed25519 core@192.168.222.144
+sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -f</pre>
+    <p>Treat <code>*.iso</code> as secrets (Ignition + API token embedded). On libvirt, eject the CD after install so CD-first boot order does not reinstall.</p>
+  </section>
+
   <section id="doc-gui">
-    <h2>7. Web UI (Ignition configs)</h2>
-    <p>The <strong>Ignition configs</strong> page is the primary generate wizard.</p>
+    <h2>8. Web UI</h2>
+    <p>Side menu: <strong>Ignition configs</strong> · <strong>ISO Creation</strong> · <strong>Monitor Host</strong> · <strong>Documentation</strong>.</p>
+    <h3>8.1 Ignition configs</h3>
     <table>
       <thead><tr><th>Panel</th><th>Fields / actions</th></tr></thead>
       <tbody>
-        <tr><td>Cluster</td><td>CNI, Pod CIDR, k8s version, serve host, control-plane endpoint, auto-bootstrap, bootstrap token TTL</td></tr>
+        <tr><td>Cluster</td><td><strong>Cluster name</strong>, CNI, Pod CIDR, k8s version, serve host, control-plane endpoint, auto-bootstrap, bootstrap token TTL</td></tr>
         <tr><td>Nodes</td><td>Name (hostname/FQDN), role, IPv4; Add/Remove; defaults to three CPs at .100/.110/.120</td></tr>
         <tr><td>Access</td><td>SSH public key(s), optional core password, <strong>Generate Ignition</strong>, download zip, status/results</td></tr>
       </tbody>
     </table>
-    <p>On successful generate the UI stores <code>api_token</code> in <code>sessionStorage</code>, starts progress polling, and navigates to <strong>Monitor Host</strong>.</p>
-    <h3>Validation rules (client + server)</h3>
+    <p>On successful generate the UI stores <code>api_token</code> in <code>sessionStorage</code>, starts progress polling, and navigates to <strong>Monitor Host</strong>. Output keeps only the last 3 cluster runs (<code>YYYYMMDD-name.zip</code>).</p>
+    <h3>8.2 ISO Creation</h3>
+    <p>Pick a generate run, leave Install disk as <code>auto</code> (or set a fixed <code>/dev/…</code>), optional base ISO path, then <strong>Build ISOs</strong> and download each node ISO.</p>
+    <h3>8.3 Validation rules (client + server)</h3>
     <ul>
+      <li>Cluster name required (DNS-ish).</li>
       <li>Hostname must not be an IPv4 address (auto-swap if IP typed in Name).</li>
       <li>At least one SSH public key.</li>
       <li>Multi-CP auto-bootstrap requires control-plane endpoint.</li>
@@ -224,7 +287,7 @@ kubeops-install status</pre>
   </section>
 
   <section id="doc-api">
-    <h2>8. HTTP API reference</h2>
+    <h2>9. HTTP API reference</h2>
     <p>Base URL: installer host port (default <code>8787</code>). Auth: <code>Authorization: Bearer &lt;token&gt;</code> or <code>?token=</code> where noted.</p>
     <table>
       <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Function</th></tr></thead>
@@ -234,6 +297,10 @@ kubeops-install status</pre>
         <tr><td>GET</td><td><code>/api/health</code></td><td>no</td><td>Version, butane, join-info present, artifact readiness, progress counts</td></tr>
         <tr><td>POST</td><td><code>/api/generate</code></td><td>no*</td><td>Generate Ignition; returns token, ign URLs, download URL, seed progress</td></tr>
         <tr><td>GET</td><td><code>/api/download/{name}.zip</code></td><td>yes</td><td>Download generate zip</td></tr>
+        <tr><td>GET</td><td><code>/api/iso/status</code></td><td>yes</td><td>coreos-installer + base ISO + generate runs</td></tr>
+        <tr><td>GET</td><td><code>/api/iso/runs</code></td><td>yes</td><td>List generate dirs</td></tr>
+        <tr><td>POST</td><td><code>/api/iso/build</code></td><td>yes</td><td>Build per-node customized live ISOs</td></tr>
+        <tr><td>GET</td><td><code>/api/iso/download/{run}/{host}.iso</code></td><td>yes</td><td>Download Ignition-embedded ISO</td></tr>
         <tr><td>GET</td><td><code>/ign/{hostname}.ign</code></td><td>yes</td><td>Serve Ignition; marks <code>ignition_fetched</code></td></tr>
         <tr><td>PUT</td><td><code>/api/cluster/join-info</code></td><td>yes</td><td>Primary publishes join credentials (<code>ca_cert_hash</code> required)</td></tr>
         <tr><td>GET</td><td><code>/api/cluster/join-info</code></td><td>yes</td><td>Secondaries/workers poll join credentials (404 until published)</td></tr>
@@ -246,7 +313,7 @@ kubeops-install status</pre>
       </tbody>
     </table>
     <p>*Generate remains open so the UI can obtain a token; bind the installer to a trusted NIC.</p>
-    <h3>8.1 Progress phases (monotonic)</h3>
+    <h3>9.1 Progress phases (monotonic)</h3>
     <p>Server ranks prevent regression (except recovery out of <code>failed</code>):</p>
     <pre class="docs-pre">pending → ignition_fetched → booting → preparing → prepared
 → init|joining → cni → dns → ready
@@ -254,18 +321,19 @@ failed (sticky until cleared / recovery)</pre>
   </section>
 
   <section id="doc-auth">
-    <h2>9. Authentication &amp; secrets</h2>
+    <h2>10. Authentication &amp; secrets</h2>
     <ul>
       <li>Fail-closed when <code>KUBEOPS_REQUIRE_AUTH=1</code> (default).</li>
       <li>Token sources: <code>/etc/kubeops/installer.env</code>, generate response, <code>.api-token</code> in output dir.</li>
       <li>Primary Ignition embeds kubeadm bootstrap token + certificate key; secondaries fetch via join-info API.</li>
-      <li>ISO must use <code>?token=</code> on Ignition URL.</li>
+      <li>Kernel Ignition URL path must use <code>?token=</code> on <code>/ign/…</code>.</li>
+      <li>Customized <code>*.iso</code> files embed Ignition (and token) — treat as secrets; do not publish.</li>
       <li>Never commit <code>installer/output/</code>, <code>.api-token</code>, <code>.cluster-secrets.json</code>, <code>kube/config</code>, or private SSH keys.</li>
     </ul>
   </section>
 
   <section id="doc-artifacts">
-    <h2>10. Artifact mirror</h2>
+    <h2>11. Artifact mirror</h2>
     <p>Directory: <code>installer/artifacts/</code>. Prefetched on installer start and on generate. Guests prefer <code>KUBEOPS_ARTIFACT_BASE</code> with Bearer auth and verify SHA-256 from <code>checksums.json</code> before installing binaries.</p>
     <table>
       <thead><tr><th>Artifact</th><th>Typical version</th></tr></thead>
@@ -280,7 +348,7 @@ failed (sticky until cleared / recovery)</pre>
   </section>
 
   <section id="doc-haproxy">
-    <h2>11. HAProxy API VIP</h2>
+    <h2>12. HAProxy API VIP</h2>
     <pre class="docs-pre">sudo /root/kubeops-engine/scripts/04-setup-haproxy-vip.sh
 # VIP 192.168.200.5:6443 → 192.168.200.100/110/120:6443</pre>
     <ul>
@@ -292,12 +360,17 @@ failed (sticky until cleared / recovery)</pre>
   </section>
 
   <section id="doc-lifecycle">
-    <h2>12. Zero-touch lifecycle</h2>
+    <h2>13. Zero-touch lifecycle</h2>
     <ol>
-      <li>Host: installer up + VIP/HAProxy + artifacts.</li>
-      <li>Generate Ignition (GUI or CLI); note tokenized <code>/ign/…</code> URLs.</li>
-      <li>Boot FCOS live ISO with <code>coreos.inst.ignition_url=…?token=…</code>.</li>
-      <li>ISO fetch marks progress <code>ignition_fetched</code>.</li>
+      <li>Host: installer up + VIP/HAProxy (HA) + artifacts.</li>
+      <li>Generate Ignition (GUI or CLI).</li>
+      <li>Install guests using either:
+        <ul>
+          <li><strong>Path A:</strong> stock FCOS live ISO + <code>coreos.inst.ignition_url=…?token=…</code></li>
+          <li><strong>Path B:</strong> customized per-node ISO from ISO Creation (<code>dest=auto</code>) — no kernel Ignition URL</li>
+        </ul>
+      </li>
+      <li>Ignition applied (path A marks <code>ignition_fetched</code> on <code>/ign</code> GET).</li>
       <li><code>prepare-k8s-node.service</code> → marker <code>/var/lib/k8s-node-prepared</code>.</li>
       <li><code>kubeops-bootstrap.service</code>:
         <ul>
@@ -310,7 +383,7 @@ failed (sticky until cleared / recovery)</pre>
   </section>
 
   <section id="doc-prepare">
-    <h2>13. Guest prepare — <code>prepare-k8s-node.sh</code></h2>
+    <h2>14. Guest prepare — <code>prepare-k8s-node.sh</code></h2>
     <p>Oneshot systemd unit; logs <code>/var/log/kubeops-prepare.log</code>; marker <code>/var/lib/k8s-node-prepared</code>.</p>
     <table>
       <thead><tr><th>Step</th><th>Detail</th></tr></thead>
@@ -327,7 +400,7 @@ failed (sticky until cleared / recovery)</pre>
   </section>
 
   <section id="doc-bootstrap">
-    <h2>14. Guest bootstrap — <code>bootstrap-cluster.sh</code></h2>
+    <h2>15. Guest bootstrap — <code>bootstrap-cluster.sh</code></h2>
     <p>Oneshot after prepare; marker <code>/var/lib/k8s-bootstrapped</code>; restarts on failure.</p>
     <table>
       <thead><tr><th>Bootstrap role</th><th>Behavior</th></tr></thead>
@@ -341,7 +414,7 @@ failed (sticky until cleared / recovery)</pre>
   </section>
 
   <section id="doc-telemetry">
-    <h2>15. Progress telemetry (systemd-only)</h2>
+    <h2>16. Progress telemetry (systemd-only)</h2>
     <p>Control-plane only. There is <strong>no</strong> busybox static pod for progress.</p>
     <table>
       <thead><tr><th>Component</th><th>Function</th></tr></thead>
@@ -356,7 +429,7 @@ failed (sticky until cleared / recovery)</pre>
   </section>
 
   <section id="doc-namespaces">
-    <h2>16. Cluster namespaces</h2>
+    <h2>17. Cluster namespaces</h2>
     <table>
       <thead><tr><th>Namespace</th><th>Purpose</th></tr></thead>
       <tbody>
@@ -368,8 +441,8 @@ failed (sticky until cleared / recovery)</pre>
   </section>
 
   <section id="doc-env">
-    <h2>17. Environment variables</h2>
-    <h3>17.1 Host — <code>/etc/kubeops/installer.env</code></h3>
+    <h2>18. Environment variables</h2>
+    <h3>18.1 Host — <code>/etc/kubeops/installer.env</code></h3>
     <table>
       <thead><tr><th>Variable</th><th>Default</th><th>Purpose</th></tr></thead>
       <tbody>
@@ -377,14 +450,17 @@ failed (sticky until cleared / recovery)</pre>
         <tr><td><code>KUBEOPS_BIND</code></td><td>0.0.0.0</td><td>Prefer lab NIC in production</td></tr>
         <tr><td><code>KUBEOPS_API_TOKEN</code></td><td>generated</td><td>API auth token</td></tr>
         <tr><td><code>KUBEOPS_REQUIRE_AUTH</code></td><td>1</td><td>Set 0 only for break-glass</td></tr>
+        <tr><td><code>KUBEOPS_BASE_ISO</code></td><td>libvirt FCOS live ISO path</td><td>Stock ISO for <code>iso build</code></td></tr>
+        <tr><td><code>KUBEOPS_ISO_DEST_DEVICE</code></td><td><code>auto</code></td><td>Default dest for ISO builds</td></tr>
+        <tr><td><code>KUBEOPS_COREOS_INSTALLER</code></td><td>PATH /usr/local/bin</td><td>Override coreos-installer binary</td></tr>
       </tbody>
     </table>
-    <h3>17.2 Guest — <code>/etc/kubeops/cluster.env</code></h3>
+    <h3>18.2 Guest — <code>/etc/kubeops/cluster.env</code></h3>
     <p>Includes: <code>KUBEOPS_AUTO_BOOTSTRAP</code>, <code>KUBEOPS_ROLE</code>, <code>KUBEOPS_BOOTSTRAP</code>, <code>KUBEOPS_HOSTNAME</code>, <code>KUBEOPS_ADVERTISE_IP</code>, <code>KUBEOPS_CONTROL_PLANE_ENDPOINT</code>, <code>KUBEOPS_POD_CIDR</code>, <code>KUBEOPS_CNI</code>, <code>KUBEOPS_CNI_NAMESPACE</code>, <code>KUBEOPS_DNS_NAMESPACE</code>, <code>KUBEOPS_K8S_VERSION</code>, <code>KUBEOPS_JOIN_INFO_URL</code>, <code>KUBEOPS_PROGRESS_URL</code>, <code>KUBEOPS_API_TOKEN</code>, <code>KUBEOPS_BOOTSTRAP_TOKEN</code> (primary only), <code>KUBEOPS_CERTIFICATE_KEY</code> (primary only), <code>KUBEOPS_BOOTSTRAP_TOKEN_TTL</code>, <code>KUBEOPS_CRI_SOCKET</code>, <code>KUBEOPS_ARTIFACT_BASE</code>, <code>KUBEOPS_ARTIFACT_CHECKSUMS</code>.</p>
   </section>
 
   <section id="doc-versions">
-    <h2>18. Version matrix</h2>
+    <h2>19. Version matrix</h2>
     <table>
       <thead><tr><th>Component</th><th>Version</th></tr></thead>
       <tbody>
@@ -396,13 +472,14 @@ failed (sticky until cleared / recovery)</pre>
         <tr><td>Flannel</td><td>v0.26.1</td></tr>
         <tr><td>Butane document</td><td>fcos 1.5.0</td></tr>
         <tr><td>Pause image</td><td>registry.k8s.io/pause:3.10</td></tr>
+        <tr><td>coreos-installer (host)</td><td>0.27.x (for ISO Creation)</td></tr>
         <tr><td>Python</td><td>≥ 3.10</td></tr>
       </tbody>
     </table>
   </section>
 
   <section id="doc-ops">
-    <h2>19. Operations &amp; verification</h2>
+    <h2>20. Operations &amp; verification</h2>
     <pre class="docs-pre">kubeops-install status
 systemctl is-active kubeops-installer haproxy kubeops-api-vip
 ip -4 addr show virbr-k8s | grep 192.168.200.5
@@ -429,27 +506,32 @@ sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -u kubeops-telemetry -f
   </section>
 
   <section id="doc-security">
-    <h2>20. Security controls</h2>
+    <h2>21. Security controls</h2>
     <ul>
-      <li>API auth fail-closed on join-info, artifacts, /ign, downloads, progress.</li>
+      <li>API auth fail-closed on join-info, artifacts, /ign, downloads, ISO APIs, progress.</li>
       <li>Bind installer to lab NIC; do not expose :8787 publicly.</li>
       <li>Bootstrap secrets only on primary Ignition; secondaries use authenticated join-info.</li>
       <li>Artifact SHA-256 pin/verify; path containment under artifacts/output roots.</li>
       <li>Finite bootstrap token TTL (default 24h).</li>
       <li>Join requires CA cert hash.</li>
+      <li>Customized ISOs contain secrets — store privately; delete when done.</li>
       <li>Zincati masked on guests for lab stability.</li>
       <li>Image policy: distro policy.json only (no insecureAcceptAnything).</li>
     </ul>
   </section>
 
   <section id="doc-troubleshoot">
-    <h2>21. Troubleshooting</h2>
+    <h2>22. Troubleshooting</h2>
     <table>
       <thead><tr><th>Symptom</th><th>Likely cause</th><th>Action</th></tr></thead>
       <tbody>
         <tr><td>Installer not on :8787</td><td>Unit down / port busy</td><td><code>kubeops-install status</code>; <code>journalctl -u kubeops-installer -xe</code></td></tr>
         <tr><td>HAProxy cannot bind VIP</td><td>VIP missing on bridge</td><td>Re-run <code>04-setup-haproxy-vip.sh</code>; check <code>kubeops-api-vip</code></td></tr>
-        <tr><td>ISO stuck / small disks</td><td>rootfs HTTP missing</td><td>Serve FCOS rootfs; set <code>coreos.live.rootfs_url</code></td></tr>
+        <tr><td><code>iso build</code> fails: tool missing</td><td>No coreos-installer</td><td><code>sudo ./scripts/06-install-coreos-installer.sh</code></td></tr>
+        <tr><td>ISO install loops / reinstalls</td><td>CD still first in boot order</td><td>Eject ISO after first install; boot from disk</td></tr>
+        <tr><td>Auto disk pick fails</td><td>No disk ≥20GiB / only removable</td><td>Enlarge VM disk or use fixed <code>--dest-device</code></td></tr>
+        <tr><td>Guest cannot reach artifacts</td><td>Wrong serve host / firewall</td><td>Use host LAN IP in generate serve-base; keep installer up</td></tr>
+        <tr><td>SSH refused during live ISO</td><td>Keys apply after install reboot</td><td>Wait for first reboot; then <code>ssh core@IP</code></td></tr>
         <tr><td>401 on /ign or artifacts</td><td>Wrong/missing token</td><td>Match token in Ignition URL and installer.env</td></tr>
         <tr><td>Secondaries never join</td><td>join-info unpublished / VIP down</td><td>Check primary bootstrap logs; VIP readyz</td></tr>
         <tr><td>Monitor Host empty</td><td>No generate / no CP heartbeats</td><td>Generate first; ensure CP timer active; installer reachable from guests</td></tr>
@@ -460,16 +542,69 @@ sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -u kubeops-telemetry -f
   </section>
 
   <section id="doc-ui-map">
-    <h2>22. UI navigation map</h2>
+    <h2>23. UI navigation map</h2>
     <table>
       <thead><tr><th>Menu item</th><th>Purpose</th></tr></thead>
       <tbody>
-        <tr><td><strong>Ignition configs</strong></td><td>Generate cluster Ignition (Cluster / Nodes / Access)</td></tr>
-        <tr><td><strong>ISO Creation</strong></td><td>Reserved (blank placeholder)</td></tr>
+        <tr><td><strong>Ignition configs</strong></td><td>Generate cluster Ignition (Cluster name / Nodes / Access)</td></tr>
+        <tr><td><strong>ISO Creation</strong></td><td>Build &amp; download per-node Ignition-embedded live ISOs (<code>dest=auto</code>)</td></tr>
         <tr><td><strong>Monitor Host</strong></td><td>Live control-plane progress table (post-generate)</td></tr>
         <tr><td><strong>Documentation</strong></td><td>This enterprise reference</td></tr>
       </tbody>
     </table>
+  </section>
+
+  <section id="doc-examples">
+    <h2>24. Example command cookbook</h2>
+    <h3>24.1 Host bootstrap</h3>
+    <pre class="docs-pre">cd /root/kubeops-engine
+sudo ./scripts/01-host-kvm-setup.sh
+sudo ./scripts/04-setup-haproxy-vip.sh
+sudo ./install-installer.sh
+sudo ./scripts/06-install-coreos-installer.sh
+kubeops-install status
+kubeops-install version</pre>
+    <h3>24.2 Generate HA cluster</h3>
+    <pre class="docs-pre">TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+kubeops-ignition generate \
+  --cluster-name lab-ha \
+  --ssh-key-file /root/kubeops-engine/ssh/id_ed25519.pub \
+  --node control01.kubeops.com:control-plane:192.168.200.100 \
+  --node control02.kubeops.com:control-plane:192.168.200.110 \
+  --node control03.kubeops.com:control-plane:192.168.200.120 \
+  --cni flannel \
+  --control-plane-endpoint 192.168.200.5:6443 \
+  --serve-base http://192.168.200.1:8787 \
+  --api-token "$TOKEN"</pre>
+    <h3>24.3 Generate SNO for VMware</h3>
+    <pre class="docs-pre">TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+SERVE=http://192.168.222.142:8787   # host IP reachable from the guest
+kubeops-ignition generate \
+  --cluster-name sno \
+  --ssh-key-file /root/kubeops-engine/ssh/id_ed25519.pub \
+  --node sno.kubeops.com:control-plane:192.168.222.144 \
+  --cni flannel \
+  --serve-base "$SERVE" \
+  --api-token "$TOKEN"
+
+kubeops-ignition iso build --run "$(kubeops-ignition iso list | awk 'NR==1{print $1}')"
+# Boot the downloaded sno.kubeops.com.iso in VMware (auto disk pick)
+ssh -i /root/kubeops-engine/ssh/id_ed25519 core@192.168.222.144</pre>
+    <h3>24.4 Build &amp; download ISOs</h3>
+    <pre class="docs-pre">kubeops-ignition iso status
+kubeops-ignition iso list
+kubeops-ignition iso build --run 20261128-lab-ha
+TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  -o c01.kubeops.com.iso \
+  "http://127.0.0.1:8787/api/iso/download/20261128-lab-ha/c01.kubeops.com.iso"</pre>
+    <h3>24.5 Verify cluster</h3>
+    <pre class="docs-pre">export KUBECONFIG=/root/kubeops-engine/kube/config
+kubectl get nodes -o wide
+kubectl get pods -A
+curl -sk https://192.168.200.5:6443/readyz
+TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/cluster/progress | jq</pre>
     <p class="docs-end">End of KubeOps Engine 1.2.0 product documentation. For narrative README and architecture audit, see the repository <code>README.md</code> and <code>docs/</code> folder on the host.</p>
   </section>
 </article>

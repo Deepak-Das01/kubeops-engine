@@ -4,7 +4,7 @@
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
-KubeOps Engine turns an Ubuntu KVM host into a self-bootstrapping Kubernetes lab. You generate Fedora CoreOS Ignition (GUI or CLI), install VMs from the FCOS live ISO, and leave the installer API running. Nodes then install **CRI-O**, **kubeadm**, and your chosen CNI, form the cluster, and join additional control-planes or workers — without SSH injection for the happy path.
+KubeOps Engine turns an Ubuntu KVM host into a self-bootstrapping Kubernetes lab. You generate Fedora CoreOS Ignition (GUI or CLI), then either boot the stock FCOS live ISO with an Ignition URL **or** build **per-node Ignition-embedded ISOs** (ISO Creation) for VMware / Proxmox / KVM. Leave the installer API running: nodes install **CRI-O**, **kubeadm**, and your chosen CNI, form the cluster, and join additional control-planes or workers — without SSH injection for the happy path.
 
 ---
 
@@ -18,7 +18,7 @@ KubeOps Engine turns an Ubuntu KVM host into a self-bootstrapping Kubernetes lab
 | **Default CNI** | Calico (`v3.29.1`) in **`kubeops-cni`**; Flannel optional (same NS) |
 | **Cluster DNS** | CoreDNS relocated to **`kubeops-dns`** (keeps `kube-dns` ClusterIP) |
 | **Default Kubernetes** | `v1.31.4` (configurable) |
-| **Install method** | FCOS live ISO + `coreos.inst.ignition_url` |
+| **Install method** | (A) FCOS live ISO + `coreos.inst.ignition_url` · (B) **customized ISO** with embedded Ignition + auto disk pick |
 | **Zero-touch** | After Ignition, `prepare-k8s-node.service` then `kubeops-bootstrap.service` run init/join/CNI |
 | **HA** | Multi control-plane via `control-plane-endpoint` (host HAProxy VIP) + shared bootstrap token / certificate key |
 | **Host role** | Hypervisor + Ignition/join-info/artifact mirror — **not** a Kubernetes node |
@@ -79,6 +79,8 @@ kubeops-engine/
 │       ├── progress.py            # CP progress store
 │       ├── app.py                 # FastAPI GUI + APIs
 │       ├── cli.py                 # kubeops-ignition CLI
+│       ├── iso_builder.py         # coreos-installer iso customize wrapper
+│       ├── pick-install-disk.sh   # ISO pre-install: auto largest disk
 │       ├── service_ctl.py         # kubeops-install CLI (install/start/stop/status/version)
 │       ├── prepare-k8s-node.sh
 │       ├── bootstrap-cluster.sh
@@ -92,6 +94,7 @@ kubeops-engine/
 │   ├── 03-bootstrap-cluster.sh    # Legacy SSH bootstrap
 │   ├── 04-setup-haproxy-vip.sh
 │   ├── 05-setup-installer-service.sh    # Same as install-installer.sh
+│   ├── 06-install-coreos-installer.sh   # Host tool for ISO Creation
 │   ├── kubeops-installer.service
 │   └── kubeops-installer.env.example
 ├── butane/ / ignition/            # Legacy static configs
@@ -110,7 +113,7 @@ kubeops-engine/
 | Host env file | `/etc/kubeops/installer.env` (`0600`) — port, bind, `KUBEOPS_API_TOKEN` |
 | Restart policy | `Restart=always` · `RestartSec=3` |
 | Auth | Fail-closed Bearer / `?token=` on join-info, artifacts, `/ign`, downloads, progress |
-| UI | Brand: **KubeOps Engine** — cluster / nodes / access / **Progress** panel |
+| UI | Brand: **KubeOps Engine** — Ignition configs · **ISO Creation** · Monitor Host · Documentation |
 | Stack | FastAPI · Uvicorn · Pydantic v2 · Butane on PATH |
 
 **HTTP surface**
@@ -178,6 +181,9 @@ sudo cat /etc/kubeops/installer.env
 | Command | Purpose |
 |---------|---------|
 | `generate` | Build per-node `.bu` / `.ign`, `cluster.json`, `install-hints.txt`, `manifest.json` |
+| `iso status` | Check `coreos-installer` + base live ISO readiness |
+| `iso list` | List generate runs under `installer/output/` |
+| `iso build` | Build per-node Ignition-embedded live ISOs (`dest=auto` by default) |
 | `artifacts` | Download/update host mirror for a Kubernetes version |
 | `serve` | HTTP-serve a generate output dir + join-info API + `/artifacts` |
 | `zip` | Zip an existing output directory |
@@ -202,6 +208,17 @@ sudo cat /etc/kubeops/installer.env
 | `--artifact-base` | `<serve-base>/artifacts` | HTTP base for binaries/manifests |
 | `--api-token` | env / generated | Bearer token for join-info + artifacts + `/ign` |
 | `--bootstrap-token-ttl` | `24h` | kubeadm bootstrap token TTL (`0` blocked unless `KUBEOPS_ALLOW_TOKEN_TTL_ZERO=1`) |
+
+**`iso build` flags**
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--run` | newest generate dir | Generate id under `installer/output/` |
+| `--dir` | — | Explicit generate directory |
+| `--dest-device` | **`auto`** | `auto` = largest suitable disk at boot; or fixed `/dev/vda`, `/dev/sda`, `/dev/nvme0n1` |
+| `--base-iso` | `KUBEOPS_BASE_ISO` or libvirt FCOS live ISO | Stock FCOS live ISO to customize |
+| `--node` | all `.ign` in run | Limit build to one hostname (repeatable) |
+| `--dest-console` | `ttyS0,115200n8` | Console for installed system |
 
 ### 3.4 Cluster / node data model
 
@@ -251,16 +268,60 @@ Output dirs are gitignored. Never commit `.api-token` or `.cluster-secrets.json`
 
 ### 3.5.1 Ignition-applied ISOs (unattended boot)
 
-Requires host `coreos-installer` (`scripts/06-install-coreos-installer.sh`) and a base live ISO (`KUBEOPS_BASE_ISO`, default `/var/lib/libvirt/images/fedora-coreos-live.iso`).
+Requires host `coreos-installer` and a base FCOS live ISO.
 
 ```bash
+# One-time on the installer host
+sudo ./scripts/06-install-coreos-installer.sh
+# Base ISO (default path):
+#   export KUBEOPS_BASE_ISO=/var/lib/libvirt/images/fedora-coreos-live.iso
+
 kubeops-ignition iso status
-kubeops-ignition iso build --run 20261127-lab-ha          # dest=auto (default)
-kubeops-ignition iso build --run 20261127-lab-ha --dest-device /dev/vda  # fixed override
-# Boot each node from its .iso — installs to dest disk, applies Ignition, reboots into prepare/bootstrap.
+kubeops-ignition iso list
 ```
 
-UI: **ISO Creation** page. Default dest is **`auto`**: a pre-install script picks the largest non-removable disk ≥20 GiB at boot (works across KVM `/dev/vda`, VMware/Proxmox `/dev/sda` or `/dev/nvme0n1`). Pass a fixed `/dev/…` only when you intentionally pin the disk.
+**Build ISOs (auto disk — recommended for VMware / Proxmox / mixed labs):**
+
+```bash
+# All nodes in a generate run (dest=auto picks largest non-removable disk ≥20GiB at boot)
+kubeops-ignition iso build --run 20261127-kubeops-ha
+
+# Single node
+kubeops-ignition iso build --run 20261127-kubeops-ha --node c01.kubeops.com
+
+# Fixed disk override (KVM virtio often /dev/vda)
+kubeops-ignition iso build --run 20261127-kubeops-ha --dest-device /dev/vda
+```
+
+**API examples** (token from `/etc/kubeops/installer.env` or generate output `.api-token`):
+
+```bash
+TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:8787/api/iso/status | jq
+
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"run_id":"20261127-kubeops-ha","dest_device":"auto"}' \
+  http://127.0.0.1:8787/api/iso/build | jq
+
+# Download (also available from ISO Creation UI)
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  -o c01.kubeops.com.iso \
+  "http://127.0.0.1:8787/api/iso/download/20261127-kubeops-ha/c01.kubeops.com.iso"
+```
+
+UI: **ISO Creation** — pick generate run → Install disk `auto` (default) → **Build ISOs** → download per-node `.iso`.
+
+Boot each customized ISO on the target VM (VMware/Proxmox/KVM). After install + reboot, keep the installer up for artifacts + join-info. Treat `*.iso` as secrets (Ignition + API token embedded).
+
+**SSH after first reboot** (FCOS user is always `core`):
+
+```bash
+ssh -i /root/kubeops-engine/ssh/id_ed25519 core@192.168.222.144
+# or: ssh -i ~/.ssh/id_ed25519 core@<node-ip>
+```
 
 ### 3.6 What Ignition embeds on each node
 
@@ -350,6 +411,7 @@ Served at `http://<serve-host>:8787/artifacts/...` (auth required). Writes `chec
 | `scripts/03-bootstrap-cluster.sh` | **Legacy** SSH-driven kubeadm (superseded by zero-touch Ignition bootstrap) |
 | `scripts/04-setup-haproxy-vip.sh` | Install HAProxy + API VIP `192.168.200.5:6443` → CP `.100/.110/.120` |
 | `scripts/05-setup-installer-service.sh` | Full installer bootstrap (same as `install-installer.sh`) |
+| `scripts/06-install-coreos-installer.sh` | Install host `coreos-installer` (required for ISO Creation) |
 | `install-installer.sh` | Repo-root wrapper for §3.2 one-shot |
 
 With auto-bootstrap Ignition, **prefer GUI generate + systemd installer**; `03-bootstrap-cluster.sh` is not required for the zero-touch path. See **§3.2** for `kubeops-install` details.
@@ -602,14 +664,15 @@ journalctl -u kubeops-installer -f
 
 ### 7.3 Generate cluster (GUI or CLI)
 
-**GUI (preferred):** open the installer URL → fill nodes (see §2) → Generate → keep Progress panel open.
+**GUI (preferred):** open the installer URL → **Ignition configs** → Cluster name + nodes (see §2) → Generate → Monitor Host for progress.
 
-**CLI example (3-CP + worker):**
+**CLI example — HA (3 CP + worker):**
 
 ```bash
 TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
 
 kubeops-ignition generate \
+  --cluster-name lab-ha \
   --ssh-key-file /root/kubeops-engine/ssh/id_ed25519.pub \
   --node control01.kubeops.com:control-plane:192.168.200.100 \
   --node control02.kubeops.com:control-plane:192.168.200.110 \
@@ -619,11 +682,27 @@ kubeops-ignition generate \
   --control-plane-endpoint 192.168.200.5:6443 \
   --serve-base http://192.168.200.1:8787 \
   --api-token "$TOKEN" \
-  --bootstrap-token-ttl 24h \
-  --out /root/kubeops-engine/installer/output/my-ha
+  --bootstrap-token-ttl 24h
+# writes installer/output/YYYYMMDD-lab-ha/ + .zip (keeps last 3 runs)
 ```
 
-With `kubeops-installer.service` already running you do **not** need a separate `kubeops-ignition serve` — use the GUI generate path or point `serve` only if you are not using the systemd unit.
+**CLI example — SNO (single node):**
+
+```bash
+TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+# Use a host IP reachable from the VMware guest (often the Ubuntu host LAN IP)
+SERVE=http://192.168.222.142:8787
+
+kubeops-ignition generate \
+  --cluster-name sno \
+  --ssh-key-file /root/kubeops-engine/ssh/id_ed25519.pub \
+  --node sno.kubeops.com:control-plane:192.168.222.144 \
+  --cni flannel \
+  --serve-base "$SERVE" \
+  --api-token "$TOKEN"
+```
+
+With `kubeops-installer.service` already running you do **not** need a separate `kubeops-ignition serve`.
 
 ### 7.4 Prefetch artifacts only
 
@@ -631,7 +710,9 @@ With `kubeops-installer.service` already running you do **not** need a separate 
 kubeops-ignition artifacts --k8s-version v1.31.4
 ```
 
-### 7.5 ISO kernel arguments (from `install-hints.txt`)
+### 7.5 Install guests — path A (kernel Ignition URL)
+
+From `install-hints.txt` (legacy / PXE-friendly):
 
 ```text
 ignition.platform.id=metal
@@ -641,7 +722,29 @@ coreos.inst.ignition_url=http://192.168.200.1:8787/ign/control01.kubeops.com.ign
 
 (Plus console / `coreos.live.rootfs_url` as required by your live ISO. The `?token=` query is required when installer auth is enabled.)
 
-### 7.6 Access the cluster
+### 7.6 Install guests — path B (Ignition-embedded ISO, recommended for VMware/Proxmox)
+
+```bash
+sudo ./scripts/06-install-coreos-installer.sh
+kubeops-ignition iso status
+kubeops-ignition iso list
+
+# After generate (example run id from iso list / GUI)
+kubeops-ignition iso build --run 20261128-sno          # dest=auto
+# or GUI → ISO Creation → Build ISOs → Download
+
+# Attach each node's .iso as the VM CD/DVD, boot once.
+# Installer wipes the largest suitable disk, applies Ignition, reboots.
+# Keep kubeops-installer.service running for artifacts + join-info.
+
+# After reboot:
+ssh -i /root/kubeops-engine/ssh/id_ed25519 core@192.168.222.144
+sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -f
+```
+
+On libvirt, eject the install CD after the first install so the guest does not reinstall in a CD-first boot loop.
+
+### 7.7 Access the cluster
 
 ```bash
 export KUBECONFIG=/root/kubeops-engine/kube/config
