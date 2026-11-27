@@ -10,7 +10,9 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .mirror import load_checksums
 from .models import ClusterSpec, DEFAULT_POD_CIDR
+from .security import generate_api_token
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PREPARE_SCRIPT = PACKAGE_DIR / "prepare-k8s-node.sh"
@@ -61,8 +63,15 @@ def render_cluster_env(
     advertise_ip: str,
     token: str,
     cert_key: str,
+    api_token: str,
+    checksums_json: str,
 ) -> str:
     auto = "1" if spec.auto_bootstrap else "0"
+    # Production: only primary embeds kubeadm bootstrap secrets.
+    # Secondaries/workers fetch token/cert-key from authenticated join-info API.
+    if bootstrap_role != "primary":
+        token = ""
+        cert_key = ""
     lines = [
         f"KUBEOPS_AUTO_BOOTSTRAP={auto}",
         f"KUBEOPS_ROLE={role}",
@@ -76,10 +85,14 @@ def render_cluster_env(
         "KUBEOPS_DNS_NAMESPACE=kubeops-dns",
         f"KUBEOPS_K8S_VERSION={spec.k8s_version}",
         f"KUBEOPS_JOIN_INFO_URL={spec.join_info_url or ''}",
+        f"KUBEOPS_API_TOKEN={api_token}",
         f"KUBEOPS_BOOTSTRAP_TOKEN={token}",
         f"KUBEOPS_CERTIFICATE_KEY={cert_key}",
+        f"KUBEOPS_BOOTSTRAP_TOKEN_TTL={spec.bootstrap_token_ttl}",
         "KUBEOPS_CRI_SOCKET=unix:///var/run/crio/crio.sock",
         f"KUBEOPS_ARTIFACT_BASE={spec.artifact_base_url or ''}",
+        f"KUBEOPS_ARTIFACT_CHECKSUMS={checksums_json}",
+        "KUBEOPS_REQUIRE_JOIN_CA_HASH=1",
     ]
     return "\n".join(lines) + "\n"
 
@@ -91,6 +104,8 @@ def render_butane(
     *,
     token: str,
     cert_key: str,
+    api_token: str,
+    checksums_json: str,
 ) -> str:
     keys_yaml = "\n".join(f'        - "{_yaml_escape(k)}"' for k in spec.ssh_keys)
     script_b64 = _b64(_load_prepare_script(spec.k8s_version))
@@ -118,6 +133,8 @@ def render_butane(
         advertise_ip=node.ip or "",
         token=token,
         cert_key=cert_key,
+        api_token=api_token,
+        checksums_json=checksums_json,
     )
 
     bootstrap_unit = ""
@@ -233,31 +250,37 @@ def compile_butane(bu_text: str, butane_bin: str = "butane") -> str:
     return proc.stdout.decode("utf-8")
 
 
-def _install_hints(spec: ClusterSpec, serve_base: str) -> str:
+def _install_hints(spec: ClusterSpec, serve_base: str, *, api_token: str) -> str:
+    q = f"?token={api_token}" if api_token else ""
     lines = [
-        "KubeOps Engine — Ignition install hints",
-        f"CNI: {spec.cni}",
+        "KubeOps Engine — Ignition install hints (production auth enabled)",
+        f"CNI: {spec.cni} (namespace kubeops-cni)",
+        f"DNS: kubeops-dns",
         f"Pod CIDR: {spec.pod_cidr}",
         f"Kubernetes: {spec.k8s_version}",
         f"Auto bootstrap: {spec.auto_bootstrap}",
         f"Control-plane endpoint: {spec.control_plane_endpoint}",
         f"Join-info URL: {spec.join_info_url}",
         f"Artifact mirror: {spec.artifact_base_url}",
+        f"Bootstrap token TTL: {spec.bootstrap_token_ttl}",
+        "",
+        "Keep KUBEOPS_API_TOKEN set on the installer host (same value as generated).",
+        "Join-info and /artifacts require Authorization: Bearer <token> (or ?token=).",
+        "Ignition URLs include ?token= for coreos.inst.ignition_url compatibility.",
         "",
         "After ISO install + reboot, each node will:",
         "  1) install CRI-O + kubeadm (prepare-k8s-node.service)",
-        "  2) primary CP: kubeadm init + CNI, publish join-info",
-        "  3) other CPs/workers: poll join-info and kubeadm join",
+        "  2) primary CP: kubeadm init + CNI + relocate CoreDNS, publish join-info",
+        "  3) other CPs/workers: poll authenticated join-info and kubeadm join",
         "",
-        "Host must keep the Ignition GUI/API up (join-info + /artifacts) and, for HA,",
-        "HAProxy/VIP listening on control_plane_endpoint (e.g. 192.168.200.5:6443).",
+        "Host must keep the installer API up and, for HA, HAProxy/VIP on control_plane_endpoint.",
         "Run once on host before installs: kubeops-ignition artifacts --k8s-version <ver>",
         "",
         "Example kernel args for FCOS live ISO install:",
         "",
     ]
     for n in spec.nodes:
-        url = f"{serve_base.rstrip('/')}/ign/{n.hostname}.ign"
+        url = f"{serve_base.rstrip('/')}/ign/{n.hostname}.ign{q}"
         lines.append(f"# {n.hostname} ({n.role} {n.ip or ''})".rstrip())
         lines.append(
             "ignition.platform.id=metal "
@@ -282,6 +305,11 @@ def generate(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     token, cert_key = make_bootstrap_secrets()
+    api_token = (spec.api_token or "").strip() or generate_api_token()
+    spec.api_token = api_token
+    checksums = load_checksums(spec.k8s_version)
+    checksums_json = json.dumps(checksums, separators=(",", ":"))
+
     files: list[str] = []
     for node in spec.nodes:
         bu = render_butane(
@@ -290,6 +318,8 @@ def generate(
             node.role,
             token=token,
             cert_key=cert_key,
+            api_token=api_token,
+            checksums_json=checksums_json,
         )
         bu_path = out_dir / f"{node.hostname}.bu"
         ign_path = out_dir / f"{node.hostname}.ign"
@@ -298,6 +328,7 @@ def generate(
         ign_path.write_text(ign, encoding="utf-8")
         files.extend([bu_path.name, ign_path.name])
 
+    # cluster.json is NOT a secret store — redact bootstrap credentials
     cluster = {
         "cni": spec.cni,
         "pod_cidr": spec.pod_cidr,
@@ -306,17 +337,45 @@ def generate(
         "control_plane_endpoint": spec.control_plane_endpoint,
         "join_info_url": spec.join_info_url,
         "artifact_base_url": spec.artifact_base_url,
-        "bootstrap_token": token if spec.auto_bootstrap else None,
-        "certificate_key": cert_key if spec.auto_bootstrap else None,
+        "bootstrap_token_ttl": spec.bootstrap_token_ttl,
+        "bootstrap_token": "[redacted]",
+        "certificate_key": "[redacted]",
+        "api_token_set": bool(api_token),
         "nodes": [n.model_dump() for n in spec.nodes],
         "defaults": DEFAULT_POD_CIDR,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "security": {
+            "join_info_auth": "bearer",
+            "artifact_auth": "bearer",
+            "ignition_token_query": True,
+            "primary_only_bootstrap_secrets": True,
+            "artifact_checksums": bool(checksums),
+        },
     }
     (out_dir / "cluster.json").write_text(
         json.dumps(cluster, indent=2) + "\n", encoding="utf-8"
     )
+    # Secret side-channel files (chmod 600) — never commit; output/ is gitignored
+    secrets_path = out_dir / ".cluster-secrets.json"
+    secrets_path.write_text(
+        json.dumps(
+            {
+                "api_token": api_token,
+                "bootstrap_token": token if spec.auto_bootstrap else None,
+                "certificate_key": cert_key if spec.auto_bootstrap else None,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    secrets_path.chmod(0o600)
+    token_path = out_dir / ".api-token"
+    token_path.write_text(api_token + "\n", encoding="utf-8")
+    token_path.chmod(0o600)
+
     (out_dir / "install-hints.txt").write_text(
-        _install_hints(spec, serve_base), encoding="utf-8"
+        _install_hints(spec, serve_base, api_token=api_token), encoding="utf-8"
     )
     files.extend(["cluster.json", "install-hints.txt"])
     (out_dir / "manifest.json").write_text(
@@ -332,8 +391,12 @@ def zip_output(dir_path: Path, zip_path: Path | None = None) -> Path:
     zip_path = Path(zip_path)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for p in sorted(dir_path.iterdir()):
-            if p.is_file():
-                zf.write(p, arcname=p.name)
+            if not p.is_file():
+                continue
+            # Never put secret side-files into downloadable zips
+            if p.name.startswith(".api-token") or p.name.startswith(".cluster-secrets"):
+                continue
+            zf.write(p, arcname=p.name)
     return zip_path
 
 

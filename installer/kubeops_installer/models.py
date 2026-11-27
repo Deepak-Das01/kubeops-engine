@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 from typing import Literal
 
@@ -69,6 +70,10 @@ class ClusterSpec(BaseModel):
     join_info_url: str | None = None  # PUT/GET join credentials
     # Host HTTP base for kube binaries / CNI manifests (e.g. http://192.168.200.1:8787/artifacts)
     artifact_base_url: str | None = None
+    # Shared secret for join-info + artifact API (Bearer / ?token=)
+    api_token: str | None = None
+    # kubeadm bootstrap token TTL (seconds). Default 24h. Use 0 only for break-glass.
+    bootstrap_token_ttl: str = "24h"
 
     @field_validator("ssh_keys")
     @classmethod
@@ -178,4 +183,17 @@ class ClusterSpec(BaseModel):
                 if base.endswith("/api/cluster/join-info"):
                     base = base[: -len("/api/cluster/join-info")]
                 self.artifact_base_url = f"{base.rstrip('/')}/artifacts"
+            if not self.api_token:
+                # Generated later in generate() if still empty; require non-empty for prod
+                pass
+            ttl = (self.bootstrap_token_ttl or "24h").strip()
+            if not ttl:
+                ttl = "24h"
+            # Production: reject infinite kubeadm tokens unless explicitly overridden
+            if ttl in {"0", "0s"} and not os.environ.get("KUBEOPS_ALLOW_TOKEN_TTL_ZERO"):
+                raise ValueError(
+                    "bootstrap_token_ttl=0 is disabled for production; "
+                    "use a finite TTL (e.g. 24h) or set KUBEOPS_ALLOW_TOKEN_TTL_ZERO=1"
+                )
+            self.bootstrap_token_ttl = ttl
         return self

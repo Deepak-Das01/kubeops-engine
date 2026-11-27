@@ -131,6 +131,8 @@
       auto_bootstrap: autoBootstrap,
       control_plane_endpoint: document.getElementById("cpEndpoint").value.trim() || null,
       join_info_url: `http://${serveHost}:${servePort}/api/cluster/join-info`,
+      bootstrap_token_ttl:
+        document.getElementById("bootstrapTokenTtl").value.trim() || "24h",
     };
     try {
       showStatus("Generating…", true);
@@ -143,8 +145,15 @@
       if (!res.ok) {
         throw new Error(formatApiError(data));
       }
+      if (data.api_token) {
+        try {
+          sessionStorage.setItem("kubeops_api_token", data.api_token);
+        } catch (_) {
+          /* ignore */
+        }
+      }
       showStatus(
-        `Generated ${data.id}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}`,
+        `Generated ${data.id}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}\nauth=${data.auth_required ? "required" : "off"}`,
         true
       );
       downloadLink.href = data.download_url;
@@ -152,10 +161,16 @@
       const urls = Object.entries(data.ign_urls || {})
         .map(([h, u]) => `<div><code>${h}</code> → <a href="${u}" target="_blank" rel="noopener">${u}</a></div>`)
         .join("");
+      const tokHint = data.api_token
+        ? `<p class="hint">API token (keep secret; already in Ignition URLs): <code>${data.api_token}</code></p>
+           <p class="hint">Host: <code>export KUBEOPS_API_TOKEN=${data.api_token}</code> before restarting serve</p>`
+        : "";
       resultsEl.innerHTML = `
         <p class="hint" style="margin-top:1rem">Files: ${data.files.join(", ")}</p>
+        <p class="hint">Join-info + artifacts + /ign require Bearer/?token= auth</p>
         <p class="hint">Join-info: <code>${data.join_info_url || "n/a"}</code></p>
         <p class="hint">Artifacts: <code>${data.artifact_base_url || "n/a"}</code> (keep installer running)</p>
+        ${tokHint}
         <div>${urls}</div>
       `;
     } catch (err) {

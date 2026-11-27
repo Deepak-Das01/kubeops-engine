@@ -39,12 +39,22 @@ set +a
 : "${KUBEOPS_DNS_NAMESPACE:=kubeops-dns}"
 : "${KUBEOPS_K8S_VERSION:=v1.31.4}"
 : "${KUBEOPS_JOIN_INFO_URL:=}"
+: "${KUBEOPS_API_TOKEN:=}"
 : "${KUBEOPS_BOOTSTRAP_TOKEN:=}"
 : "${KUBEOPS_CERTIFICATE_KEY:=}"
+: "${KUBEOPS_BOOTSTRAP_TOKEN_TTL:=24h}"
 : "${KUBEOPS_CRI_SOCKET:=$CRI_DEFAULT}"
 : "${KUBEOPS_ARTIFACT_BASE:=}"
+: "${KUBEOPS_ARTIFACT_CHECKSUMS:=}"
+: "${KUBEOPS_REQUIRE_JOIN_CA_HASH:=1}"
 : "${KUBEOPS_CALICO_MANIFEST:=}"
 : "${KUBEOPS_FLANNEL_MANIFEST:=}"
+
+# Proper curl header array (do NOT word-split via $(...) — Bearer value has spaces)
+AUTH_CURL=()
+if [ -n "$KUBEOPS_API_TOKEN" ]; then
+  AUTH_CURL=(-H "Authorization: Bearer ${KUBEOPS_API_TOKEN}")
+fi
 
 if [ -z "$KUBEOPS_CALICO_MANIFEST" ]; then
   if [ -n "$KUBEOPS_ARTIFACT_BASE" ]; then
@@ -151,6 +161,7 @@ JSON
     local i
     for i in $(seq 1 60); do
       if curl -fsS -X PUT -H 'Content-Type: application/json' \
+        "${AUTH_CURL[@]}" \
         --data "$payload" "$KUBEOPS_JOIN_INFO_URL"; then
         echo "published join-info to $KUBEOPS_JOIN_INFO_URL"
         return 0
@@ -158,7 +169,8 @@ JSON
       echo "join-info publish retry $i..."
       sleep 5
     done
-    echo "WARNING: failed to publish join-info"
+    echo "ERROR: failed to publish join-info"
+    return 1
   fi
 }
 
@@ -167,10 +179,12 @@ fetch_join_info() {
   if [ -z "$KUBEOPS_JOIN_INFO_URL" ]; then
     return 1
   fi
-  if curl -fsS "$KUBEOPS_JOIN_INFO_URL" -o "$out"; then
+  if curl -fsS "${AUTH_CURL[@]}" "$KUBEOPS_JOIN_INFO_URL" -o "$out"; then
+    chmod 600 "$out"
     cat "$out"
     return 0
   fi
+  rm -f "$out"
   return 1
 }
 
@@ -181,13 +195,8 @@ wait_join_info() {
       echo "$body"
       return 0
     fi
-    if [ -n "$KUBEOPS_CONTROL_PLANE_ENDPOINT" ] && [ -n "$KUBEOPS_BOOTSTRAP_TOKEN" ]; then
-      if curl -sk --connect-timeout 2 "https://${KUBEOPS_CONTROL_PLANE_ENDPOINT}/readyz" >/dev/null 2>&1; then
-        echo "{\"control_plane_endpoint\":\"${KUBEOPS_CONTROL_PLANE_ENDPOINT}\",\"token\":\"${KUBEOPS_BOOTSTRAP_TOKEN}\",\"certificate_key\":\"${KUBEOPS_CERTIFICATE_KEY}\",\"ca_cert_hash\":\"\",\"k8s_version\":\"${KUBEOPS_K8S_VERSION}\"}"
-        return 0
-      fi
-    fi
-    echo "waiting for join-info / API ($i)..."
+    # Production: no CA-skip fallback — only authenticated join-info with ca hash
+    echo "waiting for authenticated join-info ($i)..."
     sleep 5
   done
   echo "timed out waiting for join-info"
@@ -205,7 +214,8 @@ curl_retry() {
   for url in "$@"; do
     [ -n "$url" ] || continue
     for attempt in 1 2 3 4 5; do
-      if curl -fL --connect-timeout 15 --max-time 300 --retry 2 -o "${dest}.partial" "$url"; then
+      if curl -fL --connect-timeout 15 --max-time 300 --retry 2 \
+        "${AUTH_CURL[@]}" -o "${dest}.partial" "$url"; then
         mv -f "${dest}.partial" "$dest"
         return 0
       fi
@@ -227,7 +237,8 @@ install_cni() {
     sleep 3
   done
 
-  # Dedicated CNI namespace (not kube-system) for every cluster
+  # Dedicated CNI namespace (not kube-system). Privileged PSA is required for
+  # Calico/Flannel node agents; tighten with default-deny NetworkPolicy below.
   kubectl apply -f - <<EOF
 apiVersion: v1
 kind: Namespace
@@ -238,6 +249,18 @@ metadata:
     pod-security.kubernetes.io/enforce: privileged
     pod-security.kubernetes.io/audit: privileged
     pod-security.kubernetes.io/warn: privileged
+    kubeops.engine/component: cni
+EOF
+  kubectl apply -f - <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: ${cni_ns}
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
 EOF
 
   case "$KUBEOPS_CNI" in
@@ -332,9 +355,24 @@ EOF
   kubectl get deploy coredns -n kube-system -o yaml \
     | _k8s_renamespace_yaml "$dns_ns" | kubectl apply -f -
 
-  # Move Service last; ClusterIP must stay (kubelet --cluster-dns)
+  # Wait for new Deployment to be available BEFORE cutting over the Service
+  for i in $(seq 1 90); do
+    ready=$(kubectl get deploy coredns -n "$dns_ns" -o jsonpath='{.status.availableReplicas}' 2>/dev/null || echo 0)
+    if [ "${ready:-0}" -ge 1 ]; then
+      break
+    fi
+    sleep 2
+  done
+  ready=$(kubectl get deploy coredns -n "$dns_ns" -o jsonpath='{.status.availableReplicas}' 2>/dev/null || echo 0)
+  if [ "${ready:-0}" -lt 1 ]; then
+    echo "ERROR: CoreDNS Deployment in ${dns_ns} not Ready — aborting Service cutover"
+    return 1
+  fi
+
+  # Atomic-ish cutover: delete old Service then recreate with same ClusterIP
   kubectl get svc kube-dns -n kube-system -o yaml \
     | _k8s_renamespace_yaml "$dns_ns" > /tmp/kubeops-kube-dns-svc.yaml
+  chmod 600 /tmp/kubeops-kube-dns-svc.yaml
   kubectl delete svc kube-dns -n kube-system --wait=true
   if ! kubectl apply -f /tmp/kubeops-kube-dns-svc.yaml; then
     kubectl apply -f - <<EOF
@@ -367,19 +405,17 @@ spec:
 EOF
   fi
 
+  if ! kubectl get svc kube-dns -n "$dns_ns" >/dev/null 2>&1; then
+    echo "ERROR: kube-dns Service missing in ${dns_ns} after cutover"
+    return 1
+  fi
+
   kubectl delete deploy coredns -n kube-system --wait=false || true
   kubectl delete cm coredns -n kube-system --wait=false || true
   kubectl delete sa coredns -n kube-system --wait=false || true
+  rm -f /tmp/kubeops-kube-dns-svc.yaml
 
-  for i in $(seq 1 60); do
-    if kubectl get deploy coredns -n "$dns_ns" >/dev/null 2>&1 \
-      && kubectl get svc kube-dns -n "$dns_ns" >/dev/null 2>&1; then
-      echo "CoreDNS relocated to namespace ${dns_ns} (ClusterIP ${cluster_ip})"
-      return 0
-    fi
-    sleep 2
-  done
-  echo "WARNING: CoreDNS relocate may be incomplete — check namespace ${dns_ns}"
+  echo "CoreDNS relocated to namespace ${dns_ns} (ClusterIP ${cluster_ip})"
   return 0
 }
 
@@ -422,7 +458,7 @@ bootstrap_primary() {
     --upload-certs
   )
   if [ -n "$KUBEOPS_BOOTSTRAP_TOKEN" ]; then
-    init_args+=(--token="$KUBEOPS_BOOTSTRAP_TOKEN" --token-ttl=0)
+    init_args+=(--token="$KUBEOPS_BOOTSTRAP_TOKEN" --token-ttl="${KUBEOPS_BOOTSTRAP_TOKEN_TTL:-24h}")
   fi
   if [ -n "$KUBEOPS_CERTIFICATE_KEY" ]; then
     init_args+=(--certificate-key="$KUBEOPS_CERTIFICATE_KEY")
@@ -475,6 +511,7 @@ bootstrap_join() {
   local info_json info_file=/tmp/kubeops-join-info.json
   info_json=$(wait_join_info)
   printf '%s\n' "$info_json" > "$info_file"
+  chmod 600 "$info_file"
 
   local endpoint token cert_key ca_hash ip attempt
   endpoint=$(json_field control_plane_endpoint "$info_file")
@@ -502,15 +539,15 @@ bootstrap_join() {
     --apiserver-advertise-address="$ip"
   )
 
-  if [ -n "$ca_hash" ]; then
-    join_args+=(--discovery-token-ca-cert-hash "$ca_hash")
-  else
-    join_args+=(--discovery-token-unsafe-skip-ca-verification)
+  if [ -z "$ca_hash" ]; then
+    echo "ERROR: join-info missing ca_cert_hash (refusing unsafe CA skip)"
+    return 1
   fi
+  join_args+=(--discovery-token-ca-cert-hash "$ca_hash")
 
   if [ "$KUBEOPS_ROLE" = "control-plane" ]; then
     if [ -z "$cert_key" ]; then
-      echo "control-plane join needs certificate_key"
+      echo "control-plane join needs certificate_key from join-info"
       return 1
     fi
     join_args+=(--control-plane --certificate-key "$cert_key")

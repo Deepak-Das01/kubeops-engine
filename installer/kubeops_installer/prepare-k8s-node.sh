@@ -43,11 +43,42 @@ fi
 CNI_VER=v1.6.0
 CRICTL_VER=v1.31.1
 ARTIFACT_BASE="${KUBEOPS_ARTIFACT_BASE:-}"
+API_TOKEN="${KUBEOPS_API_TOKEN:-}"
+ARTIFACT_CHECKSUMS="${KUBEOPS_ARTIFACT_CHECKSUMS:-}"
 
 mkdir -p /usr/local/bin /etc/crio/crio.conf.d /etc/cni/net.d /opt/cni/bin \
   /var/lib/kubelet /etc/kubernetes /var/lib/kubelet/volumeplugins /tmp
 
 cd /tmp
+
+# Proper curl header array (do NOT word-split via $(...) — Bearer value has spaces)
+AUTH_CURL=()
+if [ -n "$API_TOKEN" ]; then
+  AUTH_CURL=(-H "Authorization: Bearer ${API_TOKEN}")
+fi
+
+expected_sha256() {
+  local key="$1"
+  # checksums JSON: {"path":"hex",...} compact
+  printf '%s' "$ARTIFACT_CHECKSUMS" | sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\\([a-fA-F0-9]\\{64\\}\\)\".*/\\1/p" | head -1
+}
+
+verify_sha256() {
+  local file="$1" key="$2"
+  local want have
+  want=$(expected_sha256 "$key")
+  if [ -z "$want" ]; then
+    echo "WARNING: no pinned checksum for $key — refusing mirror binary without checksum"
+    return 1
+  fi
+  have=$(sha256sum "$file" | awk '{print $1}')
+  if [ "$have" != "$want" ]; then
+    echo "ERROR: checksum mismatch for $key (want $want got $have)"
+    return 1
+  fi
+  echo "checksum ok $key"
+  return 0
+}
 
 curl_retry() {
   # usage: curl_retry DEST URL [URL2...]
@@ -60,6 +91,7 @@ curl_retry() {
       echo "download $dest <- $url (try $attempt)"
       if curl -fL --connect-timeout 15 --max-time 600 \
         --retry 3 --retry-delay 2 --retry-all-errors \
+        "${AUTH_CURL[@]}" \
         -o "${dest}.partial" "$url"; then
         mv -f "${dest}.partial" "$dest"
         return 0
@@ -81,8 +113,17 @@ fetch_bin() {
   if [ -n "$ARTIFACT_BASE" ]; then
     urls+=("${ARTIFACT_BASE%/}/${K8S_VER}/${name}")
   fi
+  # Upstream HTTPS fallback (signed channel via TLS) when mirror fails checksum/auth
   urls+=("https://dl.k8s.io/release/${K8S_VER}/bin/linux/amd64/${name}")
   curl_retry "$dest" "${urls[@]}"
+  if [ -n "$ARTIFACT_CHECKSUMS" ]; then
+    if ! verify_sha256 "$dest" "${K8S_VER}/${name}"; then
+      rm -f "$dest"
+      # retry from official HTTPS only
+      curl_retry "$dest" "https://dl.k8s.io/release/${K8S_VER}/bin/linux/amd64/${name}"
+      verify_sha256 "$dest" "${K8S_VER}/${name}"
+    fi
+  fi
   chmod +x "$dest"
 }
 
@@ -114,6 +155,11 @@ if [ ! -x /opt/cni/bin/loopback ]; then
   fi
   urls+=("https://github.com/containernetworking/plugins/releases/download/${CNI_VER}/cni-plugins-linux-amd64-${CNI_VER}.tgz")
   curl_retry "$TGZ" "${urls[@]}"
+  if [ -n "$ARTIFACT_CHECKSUMS" ]; then
+    verify_sha256 "$TGZ" "cni-plugins-linux-amd64-${CNI_VER}.tgz" \
+      || curl_retry "$TGZ" "https://github.com/containernetworking/plugins/releases/download/${CNI_VER}/cni-plugins-linux-amd64-${CNI_VER}.tgz"
+    verify_sha256 "$TGZ" "cni-plugins-linux-amd64-${CNI_VER}.tgz"
+  fi
   tar -C /opt/cni/bin -xzf "$TGZ"
   rm -f "$TGZ"
 fi
@@ -152,19 +198,16 @@ cat > /etc/crio/crio.conf.d/10-pause.conf <<'EOF'
 pause_image = "registry.k8s.io/pause:3.10"
 EOF
 
-# Always ensure policy.json exists (FCOS often lacks /etc copy)
+# Always ensure policy.json exists (FCOS often lacks /etc copy).
+# Prefer distro policy; never fall back to insecureAcceptAnything.
 if [ ! -f /etc/containers/policy.json ]; then
   if [ -f /usr/share/containers/policy.json ]; then
     cp -a /usr/share/containers/policy.json /etc/containers/policy.json
   elif [ -f /usr/etc/containers/policy.json ]; then
     cp -a /usr/etc/containers/policy.json /etc/containers/policy.json
   else
-    cat > /etc/containers/policy.json <<'JSON'
-{
-    "default": [{"type": "insecureAcceptAnything"}],
-    "transports": {"docker-daemon": {"": [{"type": "insecureAcceptAnything"}]}}
-}
-JSON
+    echo "ERROR: no containers policy.json found on FCOS image"
+    exit 1
   fi
 fi
 
@@ -215,6 +258,14 @@ if [ ! -x /usr/local/bin/crictl ] && ! command -v crictl >/dev/null 2>&1; then
   fi
   urls+=("https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VER}/crictl-${CRICTL_VER}-linux-amd64.tar.gz")
   curl_retry "$TGZ" "${urls[@]}"
+  if [ -n "$ARTIFACT_CHECKSUMS" ]; then
+    if ! verify_sha256 "$TGZ" "crictl-${CRICTL_VER}-linux-amd64.tar.gz"; then
+      rm -f "$TGZ"
+      curl_retry "$TGZ" \
+        "https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VER}/crictl-${CRICTL_VER}-linux-amd64.tar.gz"
+      verify_sha256 "$TGZ" "crictl-${CRICTL_VER}-linux-amd64.tar.gz"
+    fi
+  fi
   tar -C /usr/local/bin -xzf "$TGZ"
   rm -f "$TGZ"
 fi

@@ -54,6 +54,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         print(f"ensuring host artifacts for {args.k8s_version}...")
         ensure_artifacts(args.k8s_version)
 
+    api_token = args.api_token or os.environ.get("KUBEOPS_API_TOKEN") or None
     spec = ClusterSpec(
         cni=cni,
         pod_cidr=pod_cidr,
@@ -65,6 +66,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
         control_plane_endpoint=args.control_plane_endpoint,
         join_info_url=join_url if args.auto_bootstrap else None,
         artifact_base_url=artifact_url if args.auto_bootstrap else None,
+        api_token=api_token,
+        bootstrap_token_ttl=args.bootstrap_token_ttl,
     )
     butane = find_butane()
     out = generate(
@@ -73,13 +76,20 @@ def cmd_generate(args: argparse.Namespace) -> int:
         serve_base=args.serve_base,
         butane_bin=butane,
     )
+    # Persist token for serve process
+    if spec.api_token:
+        os.environ["KUBEOPS_API_TOKEN"] = spec.api_token
     print(f"generated: {out}")
     for p in sorted(out.iterdir()):
+        if p.name.startswith("."):
+            continue
         print(f"  {p.name}")
     if spec.auto_bootstrap:
         print(f"auto-bootstrap: endpoint={spec.control_plane_endpoint}")
         print(f"join-info: {spec.join_info_url}")
         print(f"artifacts: {spec.artifact_base_url}")
+        print(f"api-token file: {out}/.api-token  (chmod 600)")
+        print("export KUBEOPS_API_TOKEN=$(cat %s/.api-token) before serve" % out)
     return 0
 
 
@@ -103,11 +113,17 @@ def cmd_zip(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     os.environ["KUBEOPS_SERVE_DIR"] = str(Path(args.dir).resolve())
+    # Load API token from generate output if not already set
+    if not os.environ.get("KUBEOPS_API_TOKEN"):
+        tok_file = Path(args.dir) / ".api-token"
+        if tok_file.is_file():
+            os.environ["KUBEOPS_API_TOKEN"] = tok_file.read_text(encoding="utf-8").strip()
     from .app import create_app
 
     app = create_app(serve_dir=Path(args.dir).resolve())
     print(f"serving Ignition from {args.dir} on http://{args.bind}:{args.port}/ign/")
-    print(f"join-info API on http://{args.bind}:{args.port}/api/cluster/join-info")
+    print(f"join-info API on http://{args.bind}:{args.port}/api/cluster/join-info (auth required)")
+    print("Set KUBEOPS_BIND to a lab NIC IP to avoid exposing 0.0.0.0 in production.")
     uvicorn.run(app, host=args.bind, port=args.port, log_level="info")
     return 0
 
@@ -167,6 +183,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--artifact-base",
         default=None,
         help="HTTP base for kube/CNI artifacts (default: <serve-base>/artifacts)",
+    )
+    g.add_argument(
+        "--api-token",
+        default=None,
+        help="API bearer token for join-info/artifacts/ign (default: env or generated)",
+    )
+    g.add_argument(
+        "--bootstrap-token-ttl",
+        default="24h",
+        help="kubeadm bootstrap token TTL (default 24h; avoid 0 in production)",
     )
     g.set_defaults(func=cmd_generate)
 

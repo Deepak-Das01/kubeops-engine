@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Oxanium:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body>
   <div class="app">
@@ -49,6 +49,9 @@
               <option value="0">Off — prepare CRI-O only</option>
             </select>
           </label>
+          <label>Bootstrap token TTL
+            <input id="bootstrapTokenTtl" type="text" value="24h" placeholder="24h" />
+          </label>
         </div>
       </div>
 
@@ -79,6 +82,6 @@
       </div>
     </section>
   </div>
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

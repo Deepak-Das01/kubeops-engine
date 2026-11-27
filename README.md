@@ -1,7 +1,7 @@
 # KubeOps Engine
 
-**Product version:** installer `0.1.0` · API `0.3.0`  
-**Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS  
+**Product version:** installer `0.4.0` · API `0.4.0`  
+**Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
 KubeOps Engine turns an Ubuntu KVM host into a self-bootstrapping Kubernetes lab. You generate Fedora CoreOS Ignition (GUI or CLI), install VMs from the FCOS live ISO, and leave the installer API running. Nodes then install **CRI-O**, **kubeadm**, and your chosen CNI, form the cluster, and join additional control-planes or workers — without SSH injection for the happy path.
@@ -89,25 +89,28 @@ kubeops-engine/
 |------|--------|
 | Package | `kubeops-installer` |
 | Start | `python -m kubeops_installer` or `uvicorn` via CLI `serve` |
-| Default bind | `0.0.0.0`, port **8787** (or next free in `8787`–`8836`; override `KUBEOPS_PORT`) |
+| Default bind | Prefer lab NIC via `KUBEOPS_BIND` (default `0.0.0.0`); port **8787** (`KUBEOPS_PORT`) |
+| Auth | Fail-closed Bearer/`?token=` on join-info, artifacts, `/ign`, downloads (`KUBEOPS_API_TOKEN`) |
 | UI | Brand: **KubeOps Engine** — cluster / nodes / access wizard |
 | Stack | FastAPI · Uvicorn · Pydantic v2 · Butane binary on PATH |
 
 **HTTP surface**
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| `GET` | `/` | Installer UI |
-| `GET` | `/static/*` | UI assets |
-| `GET` | `/api/health` | Health: butane present, latest output, join-info, artifact status |
-| `POST` | `/api/generate` | Validate spec → generate Butane/Ignition → zip → return URLs |
-| `GET` | `/api/download/{name}.zip` | Download generated zip |
-| `GET` | `/ign/{hostname}.ign` | Serve Ignition for ISO `coreos.inst.ignition_url` |
-| `GET`/`PUT`/`DELETE` | `/api/cluster/join-info` | Publish / poll / clear join credentials |
-| `POST` | `/api/artifacts/ensure?k8s_version=` | Prefetch host artifact mirror |
-| `GET` | `/artifacts/*` | Static mirror of kube binaries + CNI manifests |
+| Method | Path | Auth | Purpose |
+|--------|------|------|---------|
+| `GET` | `/` | no | Installer UI |
+| `GET` | `/static/*` | no | UI assets |
+| `GET` | `/api/health` | no | Health (no secrets): butane, join-info present, artifact readiness |
+| `POST` | `/api/generate` | no* | Generate Butane/Ignition; returns `api_token` + `?token=` Ignition URLs |
+| `GET` | `/api/download/{name}.zip` | **yes** | Download generated zip |
+| `GET` | `/ign/{hostname}.ign` | **yes** (`?token=` for ISO) | Serve Ignition |
+| `GET`/`PUT`/`DELETE` | `/api/cluster/join-info` | **yes** | Publish / poll / clear join credentials |
+| `POST` | `/api/artifacts/ensure` | **yes** | Prefetch host artifact mirror |
+| `GET` | `/artifacts/*` | **yes** | Checksummed kube/CNI mirror |
 
-On GUI start and on generate (when auto-bootstrap is on), the product **prefetches** artifacts into `installer/artifacts/`.
+\*Generate stays open so the UI can bootstrap a token; bind the installer to a trusted lab NIC. Set `KUBEOPS_REQUIRE_AUTH=0` only for break-glass.
+
+On GUI start and on generate (when auto-bootstrap is on), the product **prefetches** artifacts into `installer/artifacts/` and writes `checksums.json`.
 
 ### 3.2 CLI — `kubeops-ignition`
 
@@ -135,6 +138,8 @@ On GUI start and on generate (when auto-bootstrap is on), the product **prefetch
 | `--control-plane-endpoint` | auto for single CP | VIP/LB `host:port` (required for multi-CP auto-bootstrap) |
 | `--join-info-url` | `<serve-base>/api/cluster/join-info` | PUT/GET join credentials |
 | `--artifact-base` | `<serve-base>/artifacts` | HTTP base for binaries/manifests |
+| `--api-token` | env / generated | Bearer token for join-info + artifacts + `/ign` |
+| `--bootstrap-token-ttl` | `24h` | kubeadm bootstrap token TTL (`0` blocked unless `KUBEOPS_ALLOW_TOKEN_TTL_ZERO=1`) |
 
 ### 3.3 Cluster / node data model
 
@@ -160,6 +165,8 @@ On GUI start and on generate (when auto-bootstrap is on), the product **prefetch
 | `control_plane_endpoint` | Single CP → that IP:6443; multi-CP → required VIP/LB |
 | `join_info_url` | Required if auto-bootstrap |
 | `artifact_base_url` | Defaults beside join-info host |
+| `api_token` | Generated if unset; embedded in Ignition for API auth |
+| `bootstrap_token_ttl` | `24h` (finite; `0` rejected by default) |
 
 ### 3.4 Generated artifacts (per run)
 
@@ -169,12 +176,14 @@ Each generate writes a directory such as `installer/output/fresh-20261126T185708
 |------|----------|
 | `{hostname}.bu` | Butane 1.5.0 (FCOS) source |
 | `{hostname}.ign` | Compiled Ignition JSON |
-| `cluster.json` | Spec snapshot + bootstrap token + certificate key + timestamps |
-| `install-hints.txt` | Kernel args / URLs / operational reminders |
+| `cluster.json` | Spec snapshot with **redacted** bootstrap secrets + security flags |
+| `.cluster-secrets.json` | `0600` side file: api_token, bootstrap_token, certificate_key (not in zip) |
+| `.api-token` | `0600` token for `serve` / host env |
+| `install-hints.txt` | Kernel args with `?token=` Ignition URLs |
 | `manifest.json` | File list |
-| `{id}.zip` | Zip of the above (GUI generate) |
+| `{id}.zip` | Zip of public files (**excludes** `.api-token` / `.cluster-secrets.json`) |
 
-**Secrets in `cluster.json` (treat as sensitive):** `bootstrap_token`, `certificate_key`. Output dirs are gitignored.
+Output dirs are gitignored. Never commit `.api-token` or `.cluster-secrets.json`.
 
 ### 3.5 What Ignition embeds on each node
 
@@ -185,7 +194,7 @@ Each generate writes a directory such as `installer/output/fresh-20261126T185708
 | `/etc/modules-load.d/k8s.conf` | `overlay`, `br_netfilter` |
 | `/etc/kubeops/role` | `control-plane` or `worker` |
 | `/etc/kubeops/cni`, `pod-cidr`, `k8s-version` | Cluster choices |
-| `/etc/kubeops/cluster.env` | Full bootstrap env (token, endpoint, artifact base, …) mode `0600` |
+| `/etc/kubeops/cluster.env` | Bootstrap env mode `0600` — API token + checksums on all nodes; kubeadm token/cert-key **primary CP only** |
 | `/usr/local/bin/prepare-k8s-node.sh` | Node prepare script |
 | `/usr/local/bin/bootstrap-cluster.sh` | Node bootstrap script |
 | `prepare-k8s-node.service` | Oneshot; marker `/var/lib/k8s-node-prepared` |
@@ -208,12 +217,12 @@ Runs once (unless incomplete), logs to `/var/log/kubeops-prepare.log`.
 | Step | Detail |
 |------|--------|
 | Packages | `rpm-ostree install` **cri-o**, **cri-tools**, **conntrack-tools** (live apply or reboot if needed) |
-| Binaries | `kubeadm`, `kubelet`, `kubectl` from **artifact mirror first**, then `dl.k8s.io` |
-| CNI plugins | `cni-plugins-linux-amd64-v1.6.0.tgz` → `/opt/cni/bin` |
-| crictl | `v1.31.1` tarball if missing |
+| Binaries | Mirror first (Bearer auth) with **SHA-256 verify**, else HTTPS `dl.k8s.io` |
+| CNI plugins | `cni-plugins-linux-amd64-v1.6.0.tgz` → `/opt/cni/bin` (checksummed) |
+| crictl | `v1.31.1` tarball if missing (checksummed) |
 | Storage | `/etc/containers/storage.conf` (overlay) |
-| CRI-O | systemd cgroup manager; pause `registry.k8s.io/pause:3.10` |
-| Policy | Ensure `/etc/containers/policy.json` |
+| CRI-O | `plugin_dirs=/opt/cni/bin`; systemd cgroup; pause `registry.k8s.io/pause:3.10` |
+| Policy | Distro `policy.json` only — **never** `insecureAcceptAnything` fallback |
 | kubelet unit | systemd unit + kubeadm drop-in |
 | Hardening | **CRI-O `WatchdogSec=0`** (watchdog trips before CNI exists) |
 | Downloads | Curl with retries (5 attempts × URL, plus curl `--retry`) |
@@ -226,16 +235,16 @@ Logs to `/var/log/kubeops-bootstrap.log`.
 | Capability | Detail |
 |------------|--------|
 | Wait | Prepare marker + CRI-O socket / crictl |
-| Primary | `kubeadm config images pull` → `kubeadm init` with `--upload-certs`, fixed token/cert-key, advertise IP, pod CIDR, CRI-O socket |
+| Primary | `kubeadm init` with `--upload-certs`, finite `--token-ttl` (default 24h), advertise IP, pod CIDR, CRI-O |
 | Retries | Init/join up to **5** attempts with `kubeadm reset` between failures |
-| Flexvolume | Remap controller-manager hostPath from `/usr/libexec/.../volume/exec` → `/var/lib/kubelet/volumeplugins` (FCOS-safe) |
-| CNI | Apply Calico or Flannel into **`kubeops-cni`**; patch pod CIDR |
-| DNS | Relocate CoreDNS + `kube-dns` Service into **`kubeops-dns`** |
-| Publish | `PUT` join-info JSON to installer API (token, cert key, CA hash, endpoint) |
-| Secondaries / workers | Poll join-info (or fall back to VIP + embedded token when API ready); `kubeadm join` |
+| Flexvolume | Remap controller-manager hostPath → `/var/lib/kubelet/volumeplugins` (FCOS-safe) |
+| CNI | Apply into **`kubeops-cni`** + default-deny NetworkPolicy |
+| DNS | Relocate CoreDNS only after new Deployment Ready; preserve `kube-dns` ClusterIP in **`kubeops-dns`** |
+| Publish | Authenticated `PUT` join-info (token, cert key, **required** CA hash, endpoint) |
+| Secondaries / workers | Poll authenticated join-info; join **requires** `ca_cert_hash` (no unsafe CA skip) |
 | Marker | `/var/lib/k8s-bootstrapped` |
 
-**Join-info payload fields:** `control_plane_endpoint`, `token`, `certificate_key`, `ca_cert_hash`, `k8s_version`, `published_at`. Stored on host as `installer/output/.join-info.json` (mode `0600`, gitignored).
+**Join-info payload fields:** `control_plane_endpoint`, `token`, `certificate_key`, `ca_cert_hash` (required), `k8s_version`, `published_at`. Host file `installer/output/.join-info.json` mode `0600`.
 
 ### 3.8 Host artifact mirror — `mirror.py`
 
@@ -488,17 +497,23 @@ curl -s http://192.168.200.1:8787/api/health | jq
 
 ---
 
-## 12. Security & secrets handling
+## 12. Security & secrets handling (production)
 
-| Item | Handling |
-|------|----------|
-| Bootstrap token / certificate key | Generated per `generate`; written into Ignition `cluster.env` and `cluster.json` |
-| Join-info file | Host `0600`; deleted on new GUI generate when auto-bootstrap |
-| SSH private keys | Expected under `ssh/`; gitignored |
-| Admin kubeconfig | `kube/config` gitignored |
-| Artifact mirror | Local lab convenience; bind appropriately on shared networks |
+| Control | Behavior |
+|---------|----------|
+| API auth | Fail-closed `KUBEOPS_API_TOKEN` on join-info, `/artifacts`, `/ign`, downloads (Bearer or `?token=`) |
+| Bind | Set `KUBEOPS_BIND` to the lab bridge IP — do not expose `:8787` to untrusted nets |
+| Bootstrap secrets | kubeadm token + certificate key only on **primary** Ignition; secondaries fetch via auth API |
+| `cluster.json` | Redacted; secrets only in `.cluster-secrets.json` / `.api-token` (`0600`, not zipped) |
+| Token TTL | Default `24h`; `ttl=0` rejected unless `KUBEOPS_ALLOW_TOKEN_TTL_ZERO=1` |
+| Join CA | `ca_cert_hash` required; unsafe CA-skip removed |
+| Artifacts | SHA-256 pinned in Ignition; verified before `chmod +x` |
+| Image policy | Distro `policy.json` only (no `insecureAcceptAnything`) |
+| Path containment | `/ign` and downloads resolve under serve/output roots |
+| Join temp files | `/tmp/kubeops-join-info.json` mode `0600` |
+| CNI NS | Privileged PSA required for Calico; default-deny NetworkPolicy applied |
 
-Treat generate output and join-info as **cluster secrets** for the lifetime of the lab.
+Treat generate output, API token, and join-info as **cluster secrets** for the install window.
 
 ---
 
@@ -516,5 +531,4 @@ Treat generate output and join-info as **cluster secrets** for the lifetime of t
 
 ## 14. License / project status
 
-Lab / engineering product for automated FCOS + kubeadm clusters. Package version `0.1.0`. Contributions and layout evolve with the Ignition zero-touch path as the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference and older flows.
-`)
+Lab / engineering product for automated FCOS + kubeadm clusters. Package version `0.4.0` with production-oriented installer auth and artifact pinning. The Ignition zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
