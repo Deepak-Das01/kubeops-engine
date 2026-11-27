@@ -84,66 +84,10 @@ kubeops_progress() {
   fi
 }
 
-install_progress_static_pod() {
-  # Control-plane only — post-kubelet heartbeat to installer dashboard
-  if [ "${KUBEOPS_ROLE:-}" != "control-plane" ]; then
-    return 0
-  fi
-  if [ ! -x /usr/local/bin/kubeops-telemetry-static.sh ]; then
-    echo "WARNING: kubeops-telemetry-static.sh missing — skip static pod"
-    return 0
-  fi
-  export KUBECONFIG="${KUBECONFIG:-/etc/kubernetes/admin.conf}"
-  # Namespace must exist before kubelet accepts the static pod
-  if [ -f /etc/kubernetes/admin.conf ]; then
-    kubectl create namespace kubeops-telemetry --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1 || true
-    kubectl label namespace kubeops-telemetry \
-      name=kubeops-telemetry \
-      kubeops.engine/component=telemetry \
-      --overwrite >/dev/null 2>&1 || true
-  fi
-  mkdir -p /etc/kubernetes/manifests
-  # Remove legacy progress static pod if present
-  rm -f /etc/kubernetes/manifests/kubeops-progress.yaml
-  cat >/etc/kubernetes/manifests/kubeops-telemetry.yaml <<'EOF'
-apiVersion: v1
-kind: Pod
-metadata:
-  name: kubeops-telemetry
-  namespace: kubeops-telemetry
-  labels:
-    app: kubeops-telemetry
-    kubeops.engine/component: telemetry
-spec:
-  hostNetwork: true
-  priorityClassName: system-node-critical
-  tolerations:
-  - operator: Exists
-  containers:
-  - name: telemetry
-    image: docker.io/library/busybox:1.36
-    imagePullPolicy: IfNotPresent
-    command: ["/bin/sh", "/host/usr/local/bin/kubeops-telemetry-static.sh"]
-    env:
-    - name: HOST_ROOT
-      value: /host
-    volumeMounts:
-    - name: host-root
-      mountPath: /host
-      readOnly: true
-    resources:
-      requests:
-        cpu: 10m
-        memory: 32Mi
-  volumes:
-  - name: host-root
-    hostPath:
-      path: /
-      type: Directory
-  restartPolicy: Always
-EOF
-  echo "wrote /etc/kubernetes/manifests/kubeops-telemetry.yaml"
-  kubeops_progress dns 88 "kubeops-telemetry static pod manifest installed"
+remove_legacy_telemetry_static_pod() {
+  # Progress is systemd-only — purge any leftover static-pod manifests
+  rm -f /etc/kubernetes/manifests/kubeops-telemetry.yaml \
+        /etc/kubernetes/manifests/kubeops-progress.yaml 2>/dev/null || true
 }
 
 kubeops_progress preparing 48 "bootstrap waiting for prepare marker"
@@ -562,7 +506,7 @@ bootstrap_primary() {
     sed -i "s#server: https://.*:6443#server: https://${endpoint}#" /etc/kubernetes/admin.conf /root/.kube/config || true
   fi
 
-  install_progress_static_pod
+  remove_legacy_telemetry_static_pod
 
   kubeops_progress cni 70 "installing CNI into kubeops-cni"
   install_cni
@@ -654,10 +598,7 @@ bootstrap_join() {
   patch_flexvolume
   mkdir -p /var/lib/kubelet/volumeplugins
   if [ "$KUBEOPS_ROLE" = "control-plane" ]; then
-    # admin.conf exists after CP join
-    if [ -f /etc/kubernetes/admin.conf ]; then
-      install_progress_static_pod
-    fi
+    remove_legacy_telemetry_static_pod
     kubeops_progress dns 85 "control-plane join complete"
   fi
 }
@@ -680,6 +621,7 @@ case "$KUBEOPS_BOOTSTRAP" in
 esac
 
 touch "$MARKER"
+remove_legacy_telemetry_static_pod
 if [ "${KUBEOPS_ROLE:-}" = "control-plane" ]; then
   kubeops_progress ready 95 "bootstrap complete — waiting for Node Ready"
 fi

@@ -4,10 +4,11 @@
   <bridge name='virbr-k8s' stp='on' delay='0'/>
   <ip address='192.168.200.1' netmask='255.255.255.0'>
     <dhcp>
-      <range start='192.168.200.100' end='192.168.200.200'/>
-      <host mac='52:54:00:c1:00:01' name='kp1.node' ip='192.168.200.10'/>
-      <host mac='52:54:00:c1:00:02' name='kp2.node' ip='192.168.200.11'/>
-      <host mac='52:54:00:c1:00:03' name='kp3.node' ip='192.168.200.12'/>
+      <range start='192.168.200.150' end='192.168.200.200'/>
+      <host mac='52:54:00:c1:01:01' name='control01.kubeops.com' ip='192.168.200.100'/>
+      <host mac='52:54:00:c1:01:02' name='control02.kubeops.com' ip='192.168.200.110'/>
+      <host mac='52:54:00:c1:01:03' name='control03.kubeops.com' ip='192.168.200.120'/>
+      <host mac='52:54:00:c1:01:04' name='worker01.kubeops.com' ip='192.168.200.130'/>
     </dhcp>
   </ip>
 </network>

@@ -1,0 +1,475 @@
+<article class="docs">
+  <header class="docs-hero">
+    <h1>KubeOps Engine — Product Documentation</h1>
+    <p class="docs-meta">Version <strong>1.0.8</strong> (stable) · Enterprise operations reference · Last aligned with systemd installer + systemd-only CP telemetry</p>
+  </header>
+
+  <nav class="docs-toc" aria-label="Documentation contents">
+    <strong>Contents</strong>
+    <ol>
+      <li><a href="#doc-overview">1. Product overview</a></li>
+      <li><a href="#doc-architecture">2. Architecture</a></li>
+      <li><a href="#doc-topology">3. Reference lab topology</a></li>
+      <li><a href="#doc-host-install">4. Host installation</a></li>
+      <li><a href="#doc-kubeops-install">5. CLI — kubeops-install</a></li>
+      <li><a href="#doc-kubeops-ignition">6. CLI — kubeops-ignition</a></li>
+      <li><a href="#doc-gui">7. Web UI (Ignition configs)</a></li>
+      <li><a href="#doc-api">8. HTTP API reference</a></li>
+      <li><a href="#doc-auth">9. Authentication &amp; secrets</a></li>
+      <li><a href="#doc-artifacts">10. Artifact mirror</a></li>
+      <li><a href="#doc-haproxy">11. HAProxy API VIP</a></li>
+      <li><a href="#doc-lifecycle">12. Zero-touch lifecycle</a></li>
+      <li><a href="#doc-prepare">13. Guest prepare (prepare-k8s-node)</a></li>
+      <li><a href="#doc-bootstrap">14. Guest bootstrap (bootstrap-cluster)</a></li>
+      <li><a href="#doc-telemetry">15. Progress telemetry</a></li>
+      <li><a href="#doc-namespaces">16. Cluster namespaces</a></li>
+      <li><a href="#doc-env">17. Environment variables</a></li>
+      <li><a href="#doc-versions">18. Version matrix</a></li>
+      <li><a href="#doc-ops">19. Operations &amp; verification</a></li>
+      <li><a href="#doc-security">20. Security controls</a></li>
+      <li><a href="#doc-troubleshoot">21. Troubleshooting</a></li>
+      <li><a href="#doc-ui-map">22. UI navigation map</a></li>
+    </ol>
+  </nav>
+
+  <section id="doc-overview">
+    <h2>1. Product overview</h2>
+    <p><strong>KubeOps Engine</strong> is a host-side Ignition factory and authenticated bootstrap API that installs multi control-plane Kubernetes labs on Fedora CoreOS (FCOS) guests using CRI-O and kubeadm. The Ubuntu/KVM host runs the installer; guests never require SSH for the happy-path bootstrap.</p>
+    <table>
+      <thead><tr><th>Attribute</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Product type</td><td>Zero-touch Kubernetes lab platform (KVM + FCOS)</td></tr>
+        <tr><td>Host role</td><td>Hypervisor + Ignition / join-info / artifact mirror — <em>not</em> a Kubernetes node</td></tr>
+        <tr><td>Guest runtime</td><td>CRI-O + kubelet + kubeadm</td></tr>
+        <tr><td>Default CNI</td><td>Calico v3.29.1 in namespace <code>kubeops-cni</code> (Flannel optional)</td></tr>
+        <tr><td>Cluster DNS</td><td>CoreDNS relocated to <code>kubeops-dns</code> (preserves <code>kube-dns</code> ClusterIP)</td></tr>
+        <tr><td>Default Kubernetes</td><td>v1.31.4 (configurable)</td></tr>
+        <tr><td>Install method</td><td>FCOS live ISO + <code>coreos.inst.ignition_url</code></td></tr>
+        <tr><td>HA</td><td>Shared control-plane endpoint (host HAProxy VIP) + join-info API</td></tr>
+        <tr><td>Installer package</td><td><code>kubeops-installer</code> 1.0.8</td></tr>
+      </tbody>
+    </table>
+    <h3>Design goals</h3>
+    <ol>
+      <li><strong>Ignition-first</strong> — identity, SSH, and bootstrap contract baked into Butane → Ignition.</li>
+      <li><strong>Zero-touch after first boot</strong> — <code>prepare-k8s-node.service</code> then <code>kubeops-bootstrap.service</code>.</li>
+      <li><strong>Lab mirror</strong> — kube binaries and CNI manifests served from the host with SHA-256 pins.</li>
+      <li><strong>HA-ready</strong> — three (or more) control-planes behind a VIP/LB.</li>
+      <li><strong>FQDN hostnames</strong> — DNS names such as <code>control01.kubeops.com</code> are first-class.</li>
+    </ol>
+  </section>
+
+  <section id="doc-architecture">
+    <h2>2. Architecture</h2>
+    <pre class="docs-pre">Host (Ubuntu + KVM)
+├── kubeops-installer.service (:8787)
+│   ├── GUI (Ignition configs / ISO Creation / Monitor Host / Documentation)
+│   ├── POST /api/generate → Butane → .ign
+│   ├── /ign/{host}.ign?token=…
+│   ├── /api/cluster/join-info (auth)
+│   ├── /api/cluster/progress (auth)
+│   └── /artifacts/* (auth, checksummed mirror)
+├── HAProxy VIP 192.168.200.5:6443 → CP :6443
+└── libvirt k8snet (virbr-k8s)
+
+FCOS guests
+├── prepare-k8s-node.service → CRI-O, kube*, CNI plugins
+├── kubeops-bootstrap.service → kubeadm init|join + CNI + DNS
+└── kubeops-telemetry.timer (CP only) → progress heartbeats</pre>
+    <h3>Repository layout (product-relevant)</h3>
+    <table>
+      <thead><tr><th>Path</th><th>Role</th></tr></thead>
+      <tbody>
+        <tr><td><code>install-installer.sh</code></td><td>One-shot host bootstrap (venv + systemd)</td></tr>
+        <tr><td><code>installer/kubeops_installer/</code></td><td>Python package: app, generator, CLI, guest scripts</td></tr>
+        <tr><td><code>installer/static/</code></td><td>Web UI assets</td></tr>
+        <tr><td><code>installer/artifacts/</code></td><td>Host mirror cache (gitignored)</td></tr>
+        <tr><td><code>installer/output/</code></td><td>Last 3 cluster runs as <code>YYYYMMDD-name/</code> + <code>.zip</code> (older auto-deleted; gitignored)</td></tr>
+        <tr><td><code>scripts/01-host-kvm-setup.sh</code></td><td>KVM / libvirt / Butane</td></tr>
+        <tr><td><code>scripts/04-setup-haproxy-vip.sh</code></td><td>API VIP + HAProxy</td></tr>
+        <tr><td><code>scripts/05-setup-installer-service.sh</code></td><td>Same as install-installer.sh</td></tr>
+        <tr><td><code>k8snet.xml</code></td><td>Libvirt NAT network definition</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-topology">
+    <h2>3. Reference lab topology</h2>
+    <p>Validated defaults from <code>k8snet.xml</code>:</p>
+    <table>
+      <thead><tr><th>Node</th><th>Hostname</th><th>IP</th><th>Role</th><th>MAC</th></tr></thead>
+      <tbody>
+        <tr><td>Primary CP</td><td><code>control01.kubeops.com</code></td><td>192.168.200.100</td><td>control-plane (init)</td><td>52:54:00:c1:01:01</td></tr>
+        <tr><td>Secondary CP</td><td><code>control02.kubeops.com</code></td><td>192.168.200.110</td><td>control-plane (join)</td><td>52:54:00:c1:01:02</td></tr>
+        <tr><td>Secondary CP</td><td><code>control03.kubeops.com</code></td><td>192.168.200.120</td><td>control-plane (join)</td><td>52:54:00:c1:01:03</td></tr>
+        <tr><td>Worker</td><td><code>worker01.kubeops.com</code></td><td>192.168.200.130</td><td>worker</td><td>52:54:00:c1:01:04</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Host service</th><th>Address</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td>Gateway</td><td>192.168.200.1</td><td>NAT + installer</td></tr>
+        <tr><td>Bridge</td><td>virbr-k8s</td><td>Libvirt k8snet</td></tr>
+        <tr><td>DHCP pool</td><td>192.168.200.150–200</td><td>Dynamic leases</td></tr>
+        <tr><td>API VIP</td><td>192.168.200.5:6443</td><td>HAProxy → CP apiservers</td></tr>
+        <tr><td>Installer</td><td>http://192.168.200.1:8787</td><td>GUI + APIs + artifacts</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-host-install">
+    <h2>4. Host installation</h2>
+    <h3>4.1 Prerequisites</h3>
+    <ul>
+      <li>Ubuntu host with KVM/libvirt capability</li>
+      <li>python3 ≥ 3.10, curl, apt</li>
+      <li>Butane on PATH (installed by KVM setup script if missing)</li>
+    </ul>
+    <h3>4.2 From-scratch sequence</h3>
+    <pre class="docs-pre">cd /root/kubeops-engine
+sudo ./scripts/01-host-kvm-setup.sh
+sudo ./scripts/04-setup-haproxy-vip.sh
+sudo ./install-installer.sh
+kubeops-install status</pre>
+    <p><code>install-installer.sh</code> creates the venv, runs <code>pip install -e ./installer</code>, links <code>kubeops-install</code> / <code>kubeops-ignition</code> into <code>/usr/local/bin</code>, writes <code>/etc/kubeops/installer.env</code>, enables <code>kubeops-installer.service</code> with <code>Restart=always</code> on port <strong>8787</strong>.</p>
+    <h3>4.3 Systemd unit</h3>
+    <table>
+      <thead><tr><th>Unit</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>kubeops-installer.service</code></td><td>Runs <code>python -m kubeops_installer</code> (GUI + API)</td></tr>
+        <tr><td><code>kubeops-api-vip.service</code></td><td>Adds VIP 192.168.200.5/24 on virbr-k8s (waits for bridge)</td></tr>
+        <tr><td><code>haproxy.service</code></td><td>TCP LB on VIP:6443 (starts after VIP)</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-kubeops-install">
+    <h2>5. CLI — <code>kubeops-install</code></h2>
+    <p>Host service controller (not guest tooling).</p>
+    <table>
+      <thead><tr><th>Command</th><th>Root?</th><th>Function</th></tr></thead>
+      <tbody>
+        <tr><td><code>kubeops-install install</code></td><td>yes</td><td>Editable pip install, write unit + env, enable + start service</td></tr>
+        <tr><td><code>kubeops-install start</code></td><td>yes</td><td><code>systemctl start kubeops-installer</code></td></tr>
+        <tr><td><code>kubeops-install stop</code></td><td>yes</td><td><code>systemctl stop kubeops-installer</code></td></tr>
+        <tr><td><code>kubeops-install status</code></td><td>no</td><td>Unit, PID, bind, HTTP health, artifacts, progress counts</td></tr>
+        <tr><td><code>kubeops-install version</code></td><td>no</td><td>Prints <code>kubeops-install 1.0.8</code></td></tr>
+      </tbody>
+    </table>
+    <p>Env file: <code>/etc/kubeops/installer.env</code> (<code>chmod 600</code>) — <code>KUBEOPS_PORT</code>, <code>KUBEOPS_BIND</code>, <code>KUBEOPS_API_TOKEN</code>, <code>KUBEOPS_REQUIRE_AUTH</code>.</p>
+  </section>
+
+  <section id="doc-kubeops-ignition">
+    <h2>6. CLI — <code>kubeops-ignition</code></h2>
+    <table>
+      <thead><tr><th>Subcommand</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>generate</code></td><td>Build per-node <code>.bu</code>/<code>.ign</code>, <code>cluster.json</code>, secrets side-files, <code>install-hints.txt</code></td></tr>
+        <tr><td><code>artifacts</code></td><td>Prefetch kube/CNI binaries into <code>installer/artifacts</code></td></tr>
+        <tr><td><code>serve</code></td><td>HTTP-serve a generate output dir (optional if systemd installer already running)</td></tr>
+        <tr><td><code>zip</code></td><td>Zip an output directory (excludes secret side-files)</td></tr>
+      </tbody>
+    </table>
+    <h3>6.1 <code>generate</code> flags</h3>
+    <table>
+      <thead><tr><th>Flag</th><th>Default</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><code>--node hostname:role[:ip]</code></td><td>required</td><td>Repeatable; role <code>control-plane</code> or <code>worker</code></td></tr>
+        <tr><td><code>--ssh-key</code> / <code>--ssh-key-file</code></td><td>≥1 required</td><td>SSH public keys for <code>core</code></td></tr>
+        <tr><td><code>--cluster-name</code></td><td>cluster</td><td>Output dir/zip name: <code>YYYYMMDD-&lt;name&gt;</code></td></tr>
+        <tr><td><code>--cni</code></td><td>calico</td><td><code>calico</code> | <code>flannel</code></td></tr>
+        <tr><td><code>--pod-cidr</code></td><td>CNI default</td><td>Pod network CIDR</td></tr>
+        <tr><td><code>--k8s-version</code></td><td>v1.31.4</td><td>Kubernetes version</td></tr>
+        <tr><td><code>--control-plane-endpoint</code></td><td>auto single-CP</td><td>Required for multi-CP: VIP <code>host:port</code></td></tr>
+        <tr><td><code>--serve-base</code></td><td>http://HOST:8787</td><td>Base for Ignition/join/artifact URLs</td></tr>
+        <tr><td><code>--auto-bootstrap</code> / <code>--no-auto-bootstrap</code></td><td>on</td><td>Embed kubeadm init/join/CNI</td></tr>
+        <tr><td><code>--api-token</code></td><td>env / generated</td><td>Bearer for join-info, artifacts, /ign</td></tr>
+        <tr><td><code>--bootstrap-token-ttl</code></td><td>24h</td><td>kubeadm token TTL (<code>0</code> blocked by default)</td></tr>
+        <tr><td><code>--out</code></td><td><code>YYYYMMDD-name</code></td><td>Output directory under <code>installer/output/</code> (keeps last 3)</td></tr>
+      </tbody>
+    </table>
+    <h3>6.2 Generate outputs</h3>
+    <table>
+      <thead><tr><th>File</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>{hostname}.bu</code> / <code>.ign</code></td><td>Butane 1.5.0 + compiled Ignition</td></tr>
+        <tr><td><code>cluster.json</code></td><td>Redacted spec snapshot</td></tr>
+        <tr><td><code>.cluster-secrets.json</code></td><td>0600: api_token, bootstrap_token, certificate_key</td></tr>
+        <tr><td><code>.api-token</code></td><td>0600 host token file</td></tr>
+        <tr><td><code>install-hints.txt</code></td><td>ISO kernel args with <code>?token=</code> URLs</td></tr>
+        <tr><td><code>manifest.json</code> / zip</td><td>File list; zip excludes secrets</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-gui">
+    <h2>7. Web UI (Ignition configs)</h2>
+    <p>The <strong>Ignition configs</strong> page is the primary generate wizard.</p>
+    <table>
+      <thead><tr><th>Panel</th><th>Fields / actions</th></tr></thead>
+      <tbody>
+        <tr><td>Cluster</td><td>CNI, Pod CIDR, k8s version, serve host, control-plane endpoint, auto-bootstrap, bootstrap token TTL</td></tr>
+        <tr><td>Nodes</td><td>Name (hostname/FQDN), role, IPv4; Add/Remove; defaults to three CPs at .100/.110/.120</td></tr>
+        <tr><td>Access</td><td>SSH public key(s), optional core password, <strong>Generate Ignition</strong>, download zip, status/results</td></tr>
+      </tbody>
+    </table>
+    <p>On successful generate the UI stores <code>api_token</code> in <code>sessionStorage</code>, starts progress polling, and navigates to <strong>Monitor Host</strong>.</p>
+    <h3>Validation rules (client + server)</h3>
+    <ul>
+      <li>Hostname must not be an IPv4 address (auto-swap if IP typed in Name).</li>
+      <li>At least one SSH public key.</li>
+      <li>Multi-CP auto-bootstrap requires control-plane endpoint.</li>
+      <li>Hostname uniqueness; DNS labels / FQDN allowed.</li>
+    </ul>
+  </section>
+
+  <section id="doc-api">
+    <h2>8. HTTP API reference</h2>
+    <p>Base URL: installer host port (default <code>8787</code>). Auth: <code>Authorization: Bearer &lt;token&gt;</code> or <code>?token=</code> where noted.</p>
+    <table>
+      <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Function</th></tr></thead>
+      <tbody>
+        <tr><td>GET</td><td><code>/</code></td><td>no</td><td>Installer UI</td></tr>
+        <tr><td>GET</td><td><code>/static/*</code></td><td>no</td><td>UI assets</td></tr>
+        <tr><td>GET</td><td><code>/api/health</code></td><td>no</td><td>Version, butane, join-info present, artifact readiness, progress counts</td></tr>
+        <tr><td>POST</td><td><code>/api/generate</code></td><td>no*</td><td>Generate Ignition; returns token, ign URLs, download URL, seed progress</td></tr>
+        <tr><td>GET</td><td><code>/api/download/{name}.zip</code></td><td>yes</td><td>Download generate zip</td></tr>
+        <tr><td>GET</td><td><code>/ign/{hostname}.ign</code></td><td>yes</td><td>Serve Ignition; marks <code>ignition_fetched</code></td></tr>
+        <tr><td>PUT</td><td><code>/api/cluster/join-info</code></td><td>yes</td><td>Primary publishes join credentials (<code>ca_cert_hash</code> required)</td></tr>
+        <tr><td>GET</td><td><code>/api/cluster/join-info</code></td><td>yes</td><td>Secondaries/workers poll join credentials (404 until published)</td></tr>
+        <tr><td>DELETE</td><td><code>/api/cluster/join-info</code></td><td>yes</td><td>Clear join-info</td></tr>
+        <tr><td>GET</td><td><code>/api/cluster/progress</code></td><td>yes</td><td>Full progress store</td></tr>
+        <tr><td>DELETE</td><td><code>/api/cluster/progress</code></td><td>yes</td><td>Clear progress store</td></tr>
+        <tr><td>PUT/POST</td><td><code>/api/cluster/nodes/{hostname}/progress</code></td><td>yes</td><td>Upsert node progress (POST kept for busybox wget compatibility)</td></tr>
+        <tr><td>POST</td><td><code>/api/artifacts/ensure</code></td><td>yes</td><td>Prefetch artifact mirror</td></tr>
+        <tr><td>GET</td><td><code>/artifacts/{path}</code></td><td>yes</td><td>Download mirrored file (path-contained)</td></tr>
+      </tbody>
+    </table>
+    <p>*Generate remains open so the UI can obtain a token; bind the installer to a trusted NIC.</p>
+    <h3>8.1 Progress phases (monotonic)</h3>
+    <p>Server ranks prevent regression (except recovery out of <code>failed</code>):</p>
+    <pre class="docs-pre">pending → ignition_fetched → booting → preparing → prepared
+→ init|joining → cni → dns → ready
+failed (sticky until cleared / recovery)</pre>
+  </section>
+
+  <section id="doc-auth">
+    <h2>9. Authentication &amp; secrets</h2>
+    <ul>
+      <li>Fail-closed when <code>KUBEOPS_REQUIRE_AUTH=1</code> (default).</li>
+      <li>Token sources: <code>/etc/kubeops/installer.env</code>, generate response, <code>.api-token</code> in output dir.</li>
+      <li>Primary Ignition embeds kubeadm bootstrap token + certificate key; secondaries fetch via join-info API.</li>
+      <li>ISO must use <code>?token=</code> on Ignition URL.</li>
+      <li>Never commit <code>installer/output/</code>, <code>.api-token</code>, <code>.cluster-secrets.json</code>, <code>kube/config</code>, or private SSH keys.</li>
+    </ul>
+  </section>
+
+  <section id="doc-artifacts">
+    <h2>10. Artifact mirror</h2>
+    <p>Directory: <code>installer/artifacts/</code>. Prefetched on installer start and on generate. Guests prefer <code>KUBEOPS_ARTIFACT_BASE</code> with Bearer auth and verify SHA-256 from <code>checksums.json</code> before installing binaries.</p>
+    <table>
+      <thead><tr><th>Artifact</th><th>Typical version</th></tr></thead>
+      <tbody>
+        <tr><td>kubeadm / kubelet / kubectl</td><td>v1.31.4</td></tr>
+        <tr><td>CNI plugins</td><td>v1.6.0</td></tr>
+        <tr><td>crictl</td><td>v1.31.1</td></tr>
+        <tr><td>Calico manifest</td><td>v3.29.1</td></tr>
+        <tr><td>Flannel manifest</td><td>v0.26.1</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-haproxy">
+    <h2>11. HAProxy API VIP</h2>
+    <pre class="docs-pre">sudo /root/kubeops-engine/scripts/04-setup-haproxy-vip.sh
+# VIP 192.168.200.5:6443 → 192.168.200.100/110/120:6443</pre>
+    <ul>
+      <li>VIP unit waits for <code>virbr-k8s</code> before adding address.</li>
+      <li>HAProxy starts after VIP (avoids bind failures).</li>
+      <li>Use <code>192.168.200.5:6443</code> as control-plane endpoint in GUI/CLI.</li>
+      <li>Verify: <code>curl -sk https://192.168.200.5:6443/readyz</code></li>
+    </ul>
+  </section>
+
+  <section id="doc-lifecycle">
+    <h2>12. Zero-touch lifecycle</h2>
+    <ol>
+      <li>Host: installer up + VIP/HAProxy + artifacts.</li>
+      <li>Generate Ignition (GUI or CLI); note tokenized <code>/ign/…</code> URLs.</li>
+      <li>Boot FCOS live ISO with <code>coreos.inst.ignition_url=…?token=…</code>.</li>
+      <li>ISO fetch marks progress <code>ignition_fetched</code>.</li>
+      <li><code>prepare-k8s-node.service</code> → marker <code>/var/lib/k8s-node-prepared</code>.</li>
+      <li><code>kubeops-bootstrap.service</code>:
+        <ul>
+          <li>Primary: <code>kubeadm init</code>, install CNI, relocate CoreDNS, PUT join-info.</li>
+          <li>Secondary/worker: poll join-info, <code>kubeadm join</code>.</li>
+        </ul>
+      </li>
+      <li>CP <code>kubeops-telemetry.timer</code> reports Ready/CNI/etcd conditions to Monitor Host.</li>
+    </ol>
+  </section>
+
+  <section id="doc-prepare">
+    <h2>13. Guest prepare — <code>prepare-k8s-node.sh</code></h2>
+    <p>Oneshot systemd unit; logs <code>/var/log/kubeops-prepare.log</code>; marker <code>/var/lib/k8s-node-prepared</code>.</p>
+    <table>
+      <thead><tr><th>Step</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>Packages</td><td>rpm-ostree: cri-o, cri-tools, conntrack-tools</td></tr>
+        <tr><td>Binaries</td><td>Mirror first (auth + checksum) else dl.k8s.io</td></tr>
+        <tr><td>CNI plugins</td><td>Extract to <code>/opt/cni/bin</code></td></tr>
+        <tr><td>crictl</td><td>Install if missing</td></tr>
+        <tr><td>CRI-O</td><td>systemd cgroup, plugin dirs, pause image; watchdog mitigated</td></tr>
+        <tr><td>kubelet</td><td>systemd unit + kubeadm drop-in</td></tr>
+        <tr><td>Progress</td><td>Calls <code>report-progress.sh</code> on CP</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-bootstrap">
+    <h2>14. Guest bootstrap — <code>bootstrap-cluster.sh</code></h2>
+    <p>Oneshot after prepare; marker <code>/var/lib/k8s-bootstrapped</code>; restarts on failure.</p>
+    <table>
+      <thead><tr><th>Bootstrap role</th><th>Behavior</th></tr></thead>
+      <tbody>
+        <tr><td><code>primary</code></td><td>kubeadm init with control-plane-endpoint; upload-certs; install CNI into <code>kubeops-cni</code>; relocate CoreDNS to <code>kubeops-dns</code>; publish join-info</td></tr>
+        <tr><td><code>secondary</code></td><td>Wait join-info; kubeadm join --control-plane; purge legacy telemetry static manifests</td></tr>
+        <tr><td><code>worker</code></td><td>Wait join-info; kubeadm join (no control-plane)</td></tr>
+      </tbody>
+    </table>
+    <p>Join requires <code>ca_cert_hash</code> (unsafe CA skip removed). Init/join include retry with reset.</p>
+  </section>
+
+  <section id="doc-telemetry">
+    <h2>15. Progress telemetry (systemd-only)</h2>
+    <p>Control-plane only. There is <strong>no</strong> busybox static pod for progress.</p>
+    <table>
+      <thead><tr><th>Component</th><th>Function</th></tr></thead>
+      <tbody>
+        <tr><td><code>report-progress.sh</code></td><td>Host <code>curl</code> PUT; optional <code>KUBEOPS_PROGRESS_CONDITIONS</code> / <code>KUBEOPS_PROGRESS_SOURCE</code></td></tr>
+        <tr><td><code>kubeops-telemetry-agent.sh</code></td><td>Timer oneshot: pre-bootstrap heuristics; post-bootstrap kubectl via advertise IP</td></tr>
+        <tr><td><code>kubeops-telemetry.timer</code></td><td>~15s interval</td></tr>
+        <tr><td>Monitor Host UI</td><td>Polls <code>GET /api/cluster/progress</code> every 3s when token present</td></tr>
+      </tbody>
+    </table>
+    <p>Conditions reported: <code>kubelet</code>, <code>apiserver</code>, <code>etcd</code>, <code>cni_pods</code>, <code>node_ready</code>. Probe uses node advertise IP (not VIP) so telemetry survives VIP/HAProxy outages.</p>
+  </section>
+
+  <section id="doc-namespaces">
+    <h2>16. Cluster namespaces</h2>
+    <table>
+      <thead><tr><th>Namespace</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>kubeops-cni</code></td><td>Calico/Flannel workloads</td></tr>
+        <tr><td><code>kubeops-dns</code></td><td>Relocated CoreDNS; keeps kube-dns ClusterIP</td></tr>
+        <tr><td><code>kube-system</code></td><td>etcd, apiserver, controller-manager, scheduler, kube-proxy</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-env">
+    <h2>17. Environment variables</h2>
+    <h3>17.1 Host — <code>/etc/kubeops/installer.env</code></h3>
+    <table>
+      <thead><tr><th>Variable</th><th>Default</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>KUBEOPS_PORT</code></td><td>8787</td><td>Fixed listen port</td></tr>
+        <tr><td><code>KUBEOPS_BIND</code></td><td>0.0.0.0</td><td>Prefer lab NIC in production</td></tr>
+        <tr><td><code>KUBEOPS_API_TOKEN</code></td><td>generated</td><td>API auth token</td></tr>
+        <tr><td><code>KUBEOPS_REQUIRE_AUTH</code></td><td>1</td><td>Set 0 only for break-glass</td></tr>
+      </tbody>
+    </table>
+    <h3>17.2 Guest — <code>/etc/kubeops/cluster.env</code></h3>
+    <p>Includes: <code>KUBEOPS_AUTO_BOOTSTRAP</code>, <code>KUBEOPS_ROLE</code>, <code>KUBEOPS_BOOTSTRAP</code>, <code>KUBEOPS_HOSTNAME</code>, <code>KUBEOPS_ADVERTISE_IP</code>, <code>KUBEOPS_CONTROL_PLANE_ENDPOINT</code>, <code>KUBEOPS_POD_CIDR</code>, <code>KUBEOPS_CNI</code>, <code>KUBEOPS_CNI_NAMESPACE</code>, <code>KUBEOPS_DNS_NAMESPACE</code>, <code>KUBEOPS_K8S_VERSION</code>, <code>KUBEOPS_JOIN_INFO_URL</code>, <code>KUBEOPS_PROGRESS_URL</code>, <code>KUBEOPS_API_TOKEN</code>, <code>KUBEOPS_BOOTSTRAP_TOKEN</code> (primary only), <code>KUBEOPS_CERTIFICATE_KEY</code> (primary only), <code>KUBEOPS_BOOTSTRAP_TOKEN_TTL</code>, <code>KUBEOPS_CRI_SOCKET</code>, <code>KUBEOPS_ARTIFACT_BASE</code>, <code>KUBEOPS_ARTIFACT_CHECKSUMS</code>.</p>
+  </section>
+
+  <section id="doc-versions">
+    <h2>18. Version matrix</h2>
+    <table>
+      <thead><tr><th>Component</th><th>Version</th></tr></thead>
+      <tbody>
+        <tr><td>KubeOps Engine / installer</td><td>1.0.8 stable</td></tr>
+        <tr><td>Kubernetes (default)</td><td>v1.31.4</td></tr>
+        <tr><td>CNI plugins</td><td>v1.6.0</td></tr>
+        <tr><td>crictl</td><td>v1.31.1</td></tr>
+        <tr><td>Calico</td><td>v3.29.1</td></tr>
+        <tr><td>Flannel</td><td>v0.26.1</td></tr>
+        <tr><td>Butane document</td><td>fcos 1.5.0</td></tr>
+        <tr><td>Pause image</td><td>registry.k8s.io/pause:3.10</td></tr>
+        <tr><td>Python</td><td>≥ 3.10</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-ops">
+    <h2>19. Operations &amp; verification</h2>
+    <pre class="docs-pre">kubeops-install status
+systemctl is-active kubeops-installer haproxy kubeops-api-vip
+ip -4 addr show virbr-k8s | grep 192.168.200.5
+curl -s http://127.0.0.1:8787/api/health | jq
+
+export KUBECONFIG=/root/kubeops-engine/kube/config
+kubectl get nodes -o wide
+kubectl get pods -n kubeops-cni
+kubectl get pods,svc -n kubeops-dns
+curl -sk https://192.168.200.5:6443/readyz
+
+TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:8787/api/cluster/progress | jq
+
+# Guest logs
+ssh -i ssh/id_ed25519 core@192.168.200.100
+sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -u kubeops-telemetry -f</pre>
+    <h3>Markers</h3>
+    <ul>
+      <li><code>/var/lib/k8s-node-prepared</code> — prepare succeeded</li>
+      <li><code>/var/lib/k8s-bootstrapped</code> — init/join succeeded</li>
+    </ul>
+  </section>
+
+  <section id="doc-security">
+    <h2>20. Security controls</h2>
+    <ul>
+      <li>API auth fail-closed on join-info, artifacts, /ign, downloads, progress.</li>
+      <li>Bind installer to lab NIC; do not expose :8787 publicly.</li>
+      <li>Bootstrap secrets only on primary Ignition; secondaries use authenticated join-info.</li>
+      <li>Artifact SHA-256 pin/verify; path containment under artifacts/output roots.</li>
+      <li>Finite bootstrap token TTL (default 24h).</li>
+      <li>Join requires CA cert hash.</li>
+      <li>Zincati masked on guests for lab stability.</li>
+      <li>Image policy: distro policy.json only (no insecureAcceptAnything).</li>
+    </ul>
+  </section>
+
+  <section id="doc-troubleshoot">
+    <h2>21. Troubleshooting</h2>
+    <table>
+      <thead><tr><th>Symptom</th><th>Likely cause</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr><td>Installer not on :8787</td><td>Unit down / port busy</td><td><code>kubeops-install status</code>; <code>journalctl -u kubeops-installer -xe</code></td></tr>
+        <tr><td>HAProxy cannot bind VIP</td><td>VIP missing on bridge</td><td>Re-run <code>04-setup-haproxy-vip.sh</code>; check <code>kubeops-api-vip</code></td></tr>
+        <tr><td>ISO stuck / small disks</td><td>rootfs HTTP missing</td><td>Serve FCOS rootfs; set <code>coreos.live.rootfs_url</code></td></tr>
+        <tr><td>401 on /ign or artifacts</td><td>Wrong/missing token</td><td>Match token in Ignition URL and installer.env</td></tr>
+        <tr><td>Secondaries never join</td><td>join-info unpublished / VIP down</td><td>Check primary bootstrap logs; VIP readyz</td></tr>
+        <tr><td>Monitor Host empty</td><td>No generate / no CP heartbeats</td><td>Generate first; ensure CP timer active; installer reachable from guests</td></tr>
+        <tr><td>Nodes NotReady after host reboot</td><td>VIP/HAProxy not started</td><td>Start VIP + HAProxy; wait CNI</td></tr>
+        <tr><td>CNI ImagePullBackOff</td><td>Hub pull stalls</td><td>Pre-pull / mirror images; check guest networking</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="doc-ui-map">
+    <h2>22. UI navigation map</h2>
+    <table>
+      <thead><tr><th>Menu item</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Ignition configs</strong></td><td>Generate cluster Ignition (Cluster / Nodes / Access)</td></tr>
+        <tr><td><strong>ISO Creation</strong></td><td>Reserved (blank placeholder)</td></tr>
+        <tr><td><strong>Monitor Host</strong></td><td>Live control-plane progress table (post-generate)</td></tr>
+        <tr><td><strong>Documentation</strong></td><td>This enterprise reference</td></tr>
+      </tbody>
+    </table>
+    <p class="docs-end">End of KubeOps Engine 1.0.8 product documentation. For narrative README and architecture audit, see the repository <code>README.md</code> and <code>docs/</code> folder on the host.</p>
+  </section>
+</article>

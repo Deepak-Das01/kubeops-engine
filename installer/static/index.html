@@ -7,25 +7,36 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Oxanium:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <link rel="stylesheet" href="/static/styles.css?v=23" />
 </head>
 <body>
-  <div class="app">
-    <section class="hero" id="hero">
-      <h1 class="brand">KubeOps <span>Engine</span></h1>
-      <p class="release">stable <strong>1.0.7</strong></p>
-      <p>Build Fedora CoreOS Ignition for zero-touch clusters — CRI-O, kubeadm, Calico, and auto join after first boot.</p>
-    </section>
-
-    <section class="wizard active" id="wizard">
-      <div class="topbar">
-        <div class="mini-brand">KubeOps <span>Engine</span></div>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Main menu">
+      <div class="sidebar-brand">
+        <div class="sidebar-title">KubeOps <span>Engine</span></div>
+        <p class="sidebar-version">stable <strong>1.0.8</strong></p>
+        <p class="sidebar-tagline">Zero-touch FCOS Ignition for CRI-O, kubeadm, and Calico clusters.</p>
       </div>
+      <nav class="side-nav">
+        <button type="button" class="nav-item active" data-page="ignition" aria-current="page">Ignition configs</button>
+        <button type="button" class="nav-item" data-page="iso">ISO Creation</button>
+        <button type="button" class="nav-item" data-page="monitor">Monitor Host</button>
+        <button type="button" class="nav-item" data-page="docs">Documentation</button>
+      </nav>
+    </aside>
+    <button type="button" class="nav-toggle" id="navToggle" aria-label="Open menu">Menu</button>
+    <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
 
-      <div class="panel">
+  <div class="app">
+    <div class="page active" id="page-ignition" data-page="ignition">
+    <section class="wizard active" id="wizard">
+        <div class="panel">
         <h2>Cluster</h2>
-        <p class="hint">CNI defaults to Calico. With auto-bootstrap, first control-plane runs kubeadm init + CNI; others join via join-info API.</p>
+        <p class="hint">CNI defaults to Calico. With auto-bootstrap, first control-plane runs kubeadm init + CNI; others join via join-info API. Output is kept as the last 3 clusters only (<code>YYYYMMDD-cluster-name.zip</code>).</p>
         <div class="grid-2">
+          <label>Cluster name
+            <input id="clusterName" type="text" value="lab-ha" placeholder="e.g. lab-ha" autocomplete="off" />
+          </label>
           <label>CNI
             <select id="cni">
               <option value="calico" selected>Calico (default)</option>
@@ -81,14 +92,29 @@
         <div class="status" id="status"></div>
         <div class="results" id="results"></div>
       </div>
+    </section>
+    </div>
 
-      <div class="panel progress-panel" id="progressPanel" hidden>
+    <div class="page" id="page-iso" data-page="iso" hidden>
+      <!-- ISO Creation — blank for now -->
+    </div>
+
+    <div class="page" id="page-monitor" data-page="monitor" hidden>
+      <div class="panel progress-panel" id="progressPanel">
         <h2>Control-plane progress</h2>
         <p class="hint">Live timeline for CP nodes. Starts at <code>pending</code>; flips to <code>ignition_fetched</code> when the ISO downloads Ignition, then guest reporters refine phases through Ready.</p>
+        <div class="progress-empty" id="progressEmpty">No progress yet — generate Ignition configs, then boot control-plane nodes. Heartbeats appear here automatically.</div>
         <div class="progress-list" id="progressList"></div>
       </div>
-    </section>
+    </div>
+
+    <div class="page" id="page-docs" data-page="docs" hidden>
+      <div id="docsRoot" class="docs-root">
+        <p class="hint">Loading documentation…</p>
+      </div>
+    </div>
   </div>
-  <script src="/static/app.js?v=10"></script>
+  </div>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

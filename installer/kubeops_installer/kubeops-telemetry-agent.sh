@@ -1,6 +1,7 @@
 #!/bin/bash
-# Gap-filler progress agent for control-plane nodes (systemd).
-# Polls markers / unit state and reports when prepare/bootstrap hooks miss a beat.
+# Control-plane progress agent (systemd oneshot via kubeops-telemetry.timer).
+# Pre-bootstrap: marker / unit heuristics.
+# Post-bootstrap: host kubectl probes for Ready / API / etcd / CNI.
 set -u
 
 # shellcheck disable=SC1091
@@ -18,10 +19,7 @@ fi
 REPORT=/usr/local/bin/report-progress.sh
 [ -x "$REPORT" ] || exit 0
 
-# Once telemetry static pod manifest exists and bootstrapped, idle quietly
-if [ -f /var/lib/k8s-bootstrapped ] && [ -f /etc/kubernetes/manifests/kubeops-telemetry.yaml ]; then
-  exit 0
-fi
+export KUBEOPS_PROGRESS_SOURCE=systemd
 
 if systemctl is-failed --quiet prepare-k8s-node.service 2>/dev/null; then
   "$REPORT" failed 0 "prepare-k8s-node.service failed"
@@ -32,8 +30,78 @@ if systemctl is-failed --quiet kubeops-bootstrap.service 2>/dev/null; then
   exit 0
 fi
 
+# Post-bootstrap: probe cluster health with host kubectl
 if [ -f /var/lib/k8s-bootstrapped ]; then
-  "$REPORT" dns 85 "Bootstrap marker present"
+  KUBECTL="${KUBECTL:-/usr/local/bin/kubectl}"
+  admin_conf="${KUBECONFIG:-/etc/kubernetes/admin.conf}"
+  host="${KUBEOPS_HOSTNAME:-$(hostname -f 2>/dev/null || hostname || echo unknown)}"
+  cni_ns="${KUBEOPS_CNI_NAMESPACE:-kubeops-cni}"
+
+  kubelet_ok=false
+  apiserver_ok=false
+  etcd_ok=false
+  cni_ok=false
+  node_ready=false
+  phase=init
+  percent=70
+  detail="Bootstrap done — waiting for API"
+
+  # Probe via this node's advertise IP so telemetry does not depend on VIP/HAProxy
+  # (127.0.0.1 fails x509 — cert SANs are VIP + advertise IPs only)
+  probe_ip="${KUBEOPS_ADVERTISE_IP:-}"
+  if [ -z "$probe_ip" ]; then
+    probe_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  fi
+  tmpkc=""
+  if [ -x "$KUBECTL" ] && [ -f "$admin_conf" ] && [ -n "$probe_ip" ]; then
+    tmpkc=$(mktemp)
+    sed "s#server: https://.*:6443#server: https://${probe_ip}:6443#" "$admin_conf" > "$tmpkc"
+    chmod 600 "$tmpkc"
+    export KUBECONFIG="$tmpkc"
+    KC=("$KUBECTL" --request-timeout=5s)
+    if "${KC[@]}" get --raw=/readyz >/dev/null 2>&1; then
+      apiserver_ok=true
+      kubelet_ok=true
+    fi
+    etcd_line=$("${KC[@]}" get pods -n kube-system -l component=etcd --no-headers 2>/dev/null || true)
+    case "$etcd_line" in
+      *Running*) etcd_ok=true ;;
+    esac
+    cni_line=$("${KC[@]}" get pods -n "$cni_ns" --no-headers 2>/dev/null || true)
+    case "$cni_line" in
+      *Running*) cni_ok=true ;;
+    esac
+    ready=$("${KC[@]}" get node "$host" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    if [ "$ready" != "True" ]; then
+      short=$(echo "$host" | cut -d. -f1)
+      ready=$("${KC[@]}" get node "$short" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    fi
+    if [ "$ready" = "True" ]; then
+      node_ready=true
+    fi
+    rm -f "$tmpkc"
+  fi
+
+  if [ "$node_ready" = "true" ] && [ "$apiserver_ok" = "true" ]; then
+    phase=ready
+    percent=100
+    detail="Node Ready — API healthy (systemd)"
+  elif [ "$apiserver_ok" = "true" ] && [ "$cni_ok" = "false" ]; then
+    phase=cni
+    percent=80
+    detail="API up — waiting for CNI pods in ${cni_ns}"
+  elif [ "$apiserver_ok" = "true" ]; then
+    phase=dns
+    percent=90
+    detail="API up — waiting for Node Ready"
+  else
+    phase=dns
+    percent=85
+    detail="Bootstrap marker present — API not ready yet"
+  fi
+
+  export KUBEOPS_PROGRESS_CONDITIONS="{\"kubelet\":${kubelet_ok},\"apiserver\":${apiserver_ok},\"etcd\":${etcd_ok},\"cni_pods\":${cni_ok},\"node_ready\":${node_ready}}"
+  "$REPORT" "$phase" "$percent" "$detail"
   exit 0
 fi
 

@@ -1,7 +1,7 @@
 # KubeOps Engine — Full Architecture Audit
 
 **Date:** 2026-11-27  
-**Product:** KubeOps Engine **1.0.7** (stable)  
+**Product:** KubeOps Engine **1.0.8** (stable)  
 **Live reference cluster:** `kp1.node` / `kp2.node` / `kp3.node` (Ignition `20261127T105558Z`)  
 **Auditor scope:** Code + live HA lab (KVM + FCOS + CRI-O + kubeadm)  
 **Verdict:** **PASS with findings** — production-auth zero-touch HA path validated; telemetry rename complete; residual hardening items listed below.
@@ -40,11 +40,11 @@ Live validation on this host:
                 ▼                           ▼
 ┌─ FCOS CP guests (kp1/kp2/kp3) ────────────────────────────────────────┐
 │  Ignition → prepare-k8s-node.service → kubeops-bootstrap.service       │
-│  systemd kubeops-telemetry.timer (pre-kubelet gap filler)              │
+│  systemd kubeops-telemetry.timer (boot → Ready; host curl + kubectl)   │
 │  kubeadm init/join + CNI + DNS relocate                                │
-│  static pod kubeops-telemetry (ns kubeops-telemetry) post-kubelet      │
 └───────────────────────────────────────────────────────────────────────┘
 ```
+
 
 ---
 
@@ -70,8 +70,7 @@ Live validation on this host:
 | `prepare-k8s-node.service` | rpm-ostree CRI-O, binaries, checksum verify |
 | `kubeops-bootstrap.service` | kubeadm init/join, CNI, DNS, join-info publish |
 | `report-progress.sh` | Best-effort phase PUT to installer |
-| `kubeops-telemetry.timer` | CP-only gap filler before/during bootstrap |
-| `kubeops-telemetry` static pod | Post-kubelet Ready/CNI/etcd heartbeats (wget POST) |
+| `kubeops-telemetry.timer` | CP-only progress agent (pre-bootstrap markers + post-bootstrap Ready/CNI/etcd via host kubectl) |
 
 ### 3.3 Namespaces (cluster)
 
@@ -222,6 +221,6 @@ curl -sk https://192.168.200.5:6443/readyz; echo
 
 ## 10. Conclusion
 
-Architecture is coherent: **Ignition-first, auth-gated bootstrap, host mirror, HA VIP, dedicated CNI/DNS/telemetry namespaces**. The kp* redeploy proved the progress pipeline from Ignition fetch through Ready, and the telemetry static pods are correctly named **`kubeops-telemetry`** in namespace **`kubeops-telemetry`**.
+Architecture is coherent: **Ignition-first, auth-gated bootstrap, host mirror, HA VIP, dedicated CNI/DNS namespaces**. CP progress is **systemd-only** (`kubeops-telemetry.timer` → host curl/kubectl); the busybox static-pod path was removed to avoid CRI-O pull/sandbox races.
 
 Residual risk is operational (installer uptime, public image pulls), not structural design failure.

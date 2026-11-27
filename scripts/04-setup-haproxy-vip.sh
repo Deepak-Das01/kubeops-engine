@@ -6,9 +6,9 @@ set -euo pipefail
 VIP="${KUBEOPS_API_VIP:-192.168.200.5}"
 VIP_PREFIX="${KUBEOPS_API_VIP_PREFIX:-24}"
 BRIDGE="${KUBEOPS_VIP_BRIDGE:-virbr-k8s}"
-CP1="${KUBEOPS_CP1:-192.168.200.10}"
-CP2="${KUBEOPS_CP2:-192.168.200.11}"
-CP3="${KUBEOPS_CP3:-192.168.200.12}"
+CP1="${KUBEOPS_CP1:-192.168.200.100}"
+CP2="${KUBEOPS_CP2:-192.168.200.110}"
+CP3="${KUBEOPS_CP3:-192.168.200.120}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "run as root" >&2
@@ -33,18 +33,27 @@ cat >/etc/systemd/system/kubeops-api-vip.service <<EOF
 Description=KubeOps Engine Kubernetes API VIP (${VIP})
 After=network-online.target libvirtd.service
 Wants=network-online.target
+Requires=libvirtd.service
+# Bridge appears after libvirt network start — wait before adding VIP
+ExecStartPre=/bin/bash -c 'for i in \$(seq 1 60); do ip link show ${BRIDGE} >/dev/null 2>&1 && exit 0; sleep 1; done; echo "${BRIDGE} missing"; exit 1'
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/sbin/ip addr add ${VIP}/${VIP_PREFIX} dev ${BRIDGE}
-ExecStop=/sbin/ip addr del ${VIP}/${VIP_PREFIX} dev ${BRIDGE}
+ExecStart=/bin/bash -c 'ip -4 addr show dev ${BRIDGE} | grep -q "inet ${VIP}/" || ip addr add ${VIP}/${VIP_PREFIX} dev ${BRIDGE}'
+ExecStop=/bin/bash -c 'ip addr del ${VIP}/${VIP_PREFIX} dev ${BRIDGE} 2>/dev/null || true'
 # Ignore failure if address already exists / already gone
 SuccessExitStatus=0 2
 
 [Install]
 WantedBy=multi-user.target
 EOF
+mkdir -p /etc/systemd/system/haproxy.service.d
+cat >/etc/systemd/system/haproxy.service.d/10-after-vip.conf <<'EOFDROPIN'
+[Unit]
+After=kubeops-api-vip.service
+Wants=kubeops-api-vip.service
+EOFDROPIN
 systemctl daemon-reload
 systemctl enable --now kubeops-api-vip.service || true
 

@@ -57,6 +57,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
 
     api_token = args.api_token or os.environ.get("KUBEOPS_API_TOKEN") or None
     spec = ClusterSpec(
+        cluster_name=getattr(args, "cluster_name", None) or "cluster",
         cni=cni,
         pod_cidr=pod_cidr,
         k8s_version=args.k8s_version,
@@ -77,6 +78,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
         serve_base=args.serve_base,
         butane_bin=butane,
     )
+    zpath = zip_output(out)
+    print(f"zip: {zpath}")
     # Persist token for serve process
     if spec.api_token:
         os.environ["KUBEOPS_API_TOKEN"] = spec.api_token
@@ -153,6 +156,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="SSH public key string (repeatable)")
     g.add_argument("--ssh-key-file", action="append", default=[],
                    help="file containing SSH public key(s)")
+    g.add_argument(
+        "--cluster-name",
+        default="cluster",
+        help="cluster name used in output dir/zip: YYYYMMDD-<name> (default: cluster)",
+    )
     g.add_argument("--cni", choices=["calico", "flannel"], default="calico")
     g.add_argument("--pod-cidr", default=None)
     g.add_argument("--k8s-version", default="v1.31.4")

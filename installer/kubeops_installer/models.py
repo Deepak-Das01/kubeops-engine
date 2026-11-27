@@ -58,6 +58,7 @@ class NodeSpec(BaseModel):
 
 
 class ClusterSpec(BaseModel):
+    cluster_name: str = Field(min_length=1, max_length=63, default="cluster")
     cni: CNI = "calico"
     pod_cidr: str | None = None
     k8s_version: str = "v1.31.4"
@@ -74,6 +75,22 @@ class ClusterSpec(BaseModel):
     api_token: str | None = None
     # kubeadm bootstrap token TTL (seconds). Default 24h. Use 0 only for break-glass.
     bootstrap_token_ttl: str = "24h"
+
+    @field_validator("cluster_name")
+    @classmethod
+    def valid_cluster_name(cls, v: str) -> str:
+        v = (v or "").strip().lower()
+        v = re.sub(r"[^a-z0-9-]+", "-", v)
+        v = re.sub(r"-{2,}", "-", v).strip("-")
+        if not v:
+            raise ValueError("cluster_name is required (letters, numbers, hyphens)")
+        if len(v) > 63:
+            v = v[:63].rstrip("-")
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", v):
+            raise ValueError(
+                "cluster_name must be lowercase DNS-ish (a-z, 0-9, hyphen), e.g. lab-ha"
+            )
+        return v
 
     @field_validator("ssh_keys")
     @classmethod

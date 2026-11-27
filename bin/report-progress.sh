@@ -1,6 +1,9 @@
 #!/bin/bash
 # Best-effort progress report to KubeOps Engine installer (control-plane only).
 # Usage: report-progress.sh <phase> <percent> <detail...>
+# Optional env:
+#   KUBEOPS_PROGRESS_SOURCE      — payload source (default: guest-script)
+#   KUBEOPS_PROGRESS_CONDITIONS  — JSON object for conditions, e.g. {"kubelet":true,...}
 # Never fails the caller (exit 0 always).
 set -u
 
@@ -29,6 +32,8 @@ fi
 host="${KUBEOPS_HOSTNAME:-$(hostname -s 2>/dev/null || hostname || echo unknown)}"
 token="${KUBEOPS_API_TOKEN:-}"
 url="${KUBEOPS_PROGRESS_URL:-}"
+source_name="${KUBEOPS_PROGRESS_SOURCE:-guest-script}"
+conditions_json="${KUBEOPS_PROGRESS_CONDITIONS:-}"
 
 if [ -z "$url" ] && [ -n "${KUBEOPS_JOIN_INFO_URL:-}" ]; then
   # .../api/cluster/join-info → .../api/cluster/nodes/<host>/progress
@@ -50,6 +55,12 @@ json_escape() {
   printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' '
 }
 
+conditions_field=""
+if [ -n "$conditions_json" ]; then
+  conditions_field=",
+  \"conditions\": ${conditions_json}"
+fi
+
 payload=$(cat <<EOF
 {
   "hostname": "$(json_escape "$host")",
@@ -60,7 +71,7 @@ payload=$(cat <<EOF
   "percent": ${percent:-0},
   "detail": "$(json_escape "$detail")",
   "markers": {"prepared": ${prepared}, "bootstrapped": ${bootstrapped}},
-  "source": "guest-script"
+  "source": "$(json_escape "$source_name")"${conditions_field}
 }
 EOF
 )

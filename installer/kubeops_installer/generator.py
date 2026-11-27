@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import crypt
 import json
+import re
 import secrets
 import shutil
 import subprocess
@@ -19,9 +20,90 @@ PREPARE_SCRIPT = PACKAGE_DIR / "prepare-k8s-node.sh"
 BOOTSTRAP_SCRIPT = PACKAGE_DIR / "bootstrap-cluster.sh"
 REPORT_PROGRESS_SCRIPT = PACKAGE_DIR / "report-progress.sh"
 PROGRESS_AGENT_SCRIPT = PACKAGE_DIR / "kubeops-telemetry-agent.sh"
-PROGRESS_STATIC_SCRIPT = PACKAGE_DIR / "kubeops-telemetry-static.sh"
 INSTALLER_ROOT = PACKAGE_DIR.parent
 DEFAULT_OUTPUT = INSTALLER_ROOT / "output"
+
+# Keep only this many generated cluster directories (+ matching zips) under output/
+MAX_CLUSTER_OUTPUTS = 3
+# date-cluster-name  e.g. 20261127-lab-ha
+_CLUSTER_DIR_RE = re.compile(r"^\d{8}-[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+
+
+def cluster_output_slug(cluster_name: str, when: datetime | None = None) -> str:
+    """Build output id: YYYYMMDD-cluster-name (sanitized)."""
+    when = when or datetime.now(timezone.utc)
+    day = when.strftime("%Y%m%d")
+    name = (cluster_name or "cluster").strip().lower()
+    name = re.sub(r"[^a-z0-9-]+", "-", name)
+    name = re.sub(r"-{2,}", "-", name).strip("-") or "cluster"
+    if len(name) > 63:
+        name = name[:63].rstrip("-")
+    return f"{day}-{name}"
+
+
+def prune_old_cluster_outputs(
+    output_root: Path | None = None,
+    *,
+    keep: int = MAX_CLUSTER_OUTPUTS,
+    protect: Path | None = None,
+) -> list[str]:
+    """
+    Retain only the newest `keep` cluster dirs under output/.
+    Deletes older dirs and their sibling .zip files.
+    Returns list of removed path names.
+    """
+    root = Path(output_root or DEFAULT_OUTPUT)
+    if not root.is_dir():
+        return []
+    protect_resolved = protect.resolve() if protect else None
+    candidates: list[Path] = []
+    for p in root.iterdir():
+        if not p.is_dir():
+            continue
+        # Prefer new naming; also treat legacy timestamp dirs as cluster outputs
+        if _CLUSTER_DIR_RE.match(p.name) or re.match(r"^\d{8}T\d{6}Z$", p.name):
+            candidates.append(p)
+            continue
+        # Other dirs that look like generate runs (contain .ign files)
+        if any(p.glob("*.ign")):
+            candidates.append(p)
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    keep_names = {p.name for p in candidates[:keep]}
+    if protect_resolved:
+        for p in candidates:
+            if p.resolve() == protect_resolved:
+                keep_names.add(p.name)
+                break
+    removed: list[str] = []
+    for old in candidates:
+        if old.name in keep_names:
+            continue
+        if protect_resolved and old.resolve() == protect_resolved:
+            continue
+        zip_sib = root / f"{old.name}.zip"
+        try:
+            shutil.rmtree(old)
+            removed.append(old.name)
+        except OSError:
+            pass
+        if zip_sib.is_file():
+            try:
+                zip_sib.unlink()
+                removed.append(zip_sib.name)
+            except OSError:
+                pass
+    # Drop orphan date-*.zip files whose matching dir is gone / not kept
+    for z in list(root.glob("*.zip")):
+        stem = z.stem
+        if stem in keep_names:
+            continue
+        if _CLUSTER_DIR_RE.match(stem) or re.match(r"^\d{8}T\d{6}Z$", stem):
+            try:
+                z.unlink()
+                removed.append(z.name)
+            except OSError:
+                pass
+    return removed
 
 
 def _yaml_escape(s: str) -> str:
@@ -124,7 +206,6 @@ def render_butane(
     bootstrap_b64 = _b64(BOOTSTRAP_SCRIPT.read_text(encoding="utf-8"))
     report_b64 = _b64(REPORT_PROGRESS_SCRIPT.read_text(encoding="utf-8"))
     agent_b64 = _b64(PROGRESS_AGENT_SCRIPT.read_text(encoding="utf-8"))
-    static_b64 = _b64(PROGRESS_STATIC_SCRIPT.read_text(encoding="utf-8"))
 
     password_block = ""
     if spec.password:
@@ -188,17 +269,13 @@ def render_butane(
       mode: 0755
       contents:
         source: data:text/plain;base64,{agent_b64}
-    - path: /usr/local/bin/kubeops-telemetry-static.sh
-      mode: 0755
-      contents:
-        source: data:text/plain;base64,{static_b64}
 """
         progress_units = """
     - name: kubeops-telemetry.service
       enabled: true
       contents: |
         [Unit]
-        Description=KubeOps Engine CP telemetry reporter
+        Description=KubeOps Engine CP telemetry reporter (systemd-only)
         After=network-online.target
         Wants=network-online.target
         ConditionPathExists=/etc/kubeops/cluster.env
@@ -360,8 +437,13 @@ def generate(
     butane_bin: str = "butane",
 ) -> Path:
     if out_dir is None:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        out_dir = DEFAULT_OUTPUT / stamp
+        DEFAULT_OUTPUT.mkdir(parents=True, exist_ok=True)
+        base = cluster_output_slug(spec.cluster_name)
+        out_dir = DEFAULT_OUTPUT / base
+        # Avoid clobbering same-day same-name: append -HHMMSS
+        if out_dir.exists():
+            stamp = datetime.now(timezone.utc).strftime("%H%M%S")
+            out_dir = DEFAULT_OUTPUT / f"{base}-{stamp}"
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -391,6 +473,7 @@ def generate(
 
     # cluster.json is NOT a secret store — redact bootstrap credentials
     cluster = {
+        "cluster_name": spec.cluster_name,
         "cni": spec.cni,
         "pod_cidr": spec.pod_cidr,
         "k8s_version": spec.k8s_version,
@@ -465,13 +548,19 @@ def generate(
     except Exception:  # noqa: BLE001
         pass
 
+    # Retention: only keep the newest N cluster outputs under installer/output/
+    if out_dir.parent.resolve() == DEFAULT_OUTPUT.resolve():
+        prune_old_cluster_outputs(DEFAULT_OUTPUT, keep=MAX_CLUSTER_OUTPUTS, protect=out_dir)
+
     return out_dir
 
 
 def zip_output(dir_path: Path, zip_path: Path | None = None) -> Path:
+    """Write date-cluster-name.zip beside the generate directory (excludes secret side-files)."""
     dir_path = Path(dir_path)
     if zip_path is None:
-        zip_path = dir_path.with_suffix(".zip")
+        # dir 20261127-lab-ha → 20261127-lab-ha.zip
+        zip_path = dir_path.parent / f"{dir_path.name}.zip"
     zip_path = Path(zip_path)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for p in sorted(dir_path.iterdir()):

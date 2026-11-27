@@ -13,7 +13,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .generator import DEFAULT_OUTPUT, find_butane, generate, zip_output
+from .generator import (
+    DEFAULT_OUTPUT,
+    find_butane,
+    generate,
+    prune_old_cluster_outputs,
+    zip_output,
+)
 from .mirror import ARTIFACTS_DIR, artifact_status, ensure_artifacts
 from .models import ClusterSpec, NodeSpec
 from .progress import (
@@ -31,6 +37,7 @@ _join_lock = threading.Lock()
 
 
 class GenerateRequest(BaseModel):
+    cluster_name: str = "cluster"
     cni: str = "calico"
     pod_cidr: str | None = None
     k8s_version: str = "v1.31.4"
@@ -264,6 +271,7 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             if req.auto_bootstrap:
                 ensure_artifacts(req.k8s_version)
             spec = ClusterSpec(
+                cluster_name=req.cluster_name or "cluster",
                 cni=req.cni,  # type: ignore[arg-type]
                 pod_cidr=req.pod_cidr,
                 k8s_version=req.k8s_version,
@@ -282,7 +290,8 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             out = generate(spec, serve_base=serve_base, butane_bin=butane)
             state["latest_dir"] = out
             state["serve_dir"] = out
-            zpath = zip_output(out, out.with_suffix(".zip"))
+            zpath = zip_output(out)  # YYYYMMDD-cluster-name.zip
+            prune_old_cluster_outputs(DEFAULT_OUTPUT, protect=out)
             files = sorted(
                 p.name
                 for p in out.iterdir()
@@ -294,10 +303,11 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             }
             return {
                 "id": out.name,
+                "cluster_name": spec.cluster_name,
                 "dir": str(out),
                 "files": files,
                 "zip": str(zpath),
-                "download_url": f"/api/download/{out.name}.zip{q}",
+                "download_url": f"/api/download/{zpath.name}{q}",
                 "ign_urls": ign_urls,
                 "cni": spec.cni,
                 "pod_cidr": spec.pod_cidr,

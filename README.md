@@ -1,6 +1,6 @@
 # KubeOps Engine
 
-**Product version:** **1.0.7** (stable)  
+**Product version:** **1.0.8** (stable)  
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
@@ -35,24 +35,25 @@ KubeOps Engine turns an Ubuntu KVM host into a self-bootstrapping Kubernetes lab
 
 ## 2. Reference lab topology
 
-Validated reference layout (libvirt NAT `k8snet`):
+Validated reference layout (libvirt NAT `k8snet` — see `k8snet.xml`):
 
 | Node | Hostname | IP | Role | MAC (DHCP reservation) |
 |------|----------|-----|------|------------------------|
-| Primary CP | `cp1` or `cp1.kubeops.com` | `192.168.200.10` | control-plane (primary / init) | `52:54:00:c1:00:01` |
-| Secondary CP | `cp2` or `cp2.kubeops.com` | `192.168.200.11` | control-plane (join) | `52:54:00:c1:00:02` |
-| Secondary CP | `cp3` or `cp3.kubeops.com` | `192.168.200.12` | control-plane (join) | `52:54:00:c1:00:03` |
+| Primary CP | `control01.kubeops.com` | `192.168.200.100` | control-plane (primary / init) | `52:54:00:c1:01:01` |
+| Secondary CP | `control02.kubeops.com` | `192.168.200.110` | control-plane (join) | `52:54:00:c1:01:02` |
+| Secondary CP | `control03.kubeops.com` | `192.168.200.120` | control-plane (join) | `52:54:00:c1:01:03` |
+| Worker | `worker01.kubeops.com` | `192.168.200.130` | worker | `52:54:00:c1:01:04` |
 
 | Host / service | Address | Purpose |
 |----------------|---------|---------|
-| KVM gateway | `192.168.200.1` | NAT gateway; typically runs installer + rootfs HTTP |
-| Libvirt network | `k8snet` · `192.168.200.0/24` | DHCP + static host entries |
-| DHCP pool | `192.168.200.100`–`200` | Dynamic leases (static hosts reserved above) |
+| KVM gateway | `192.168.200.1` | NAT gateway; installer + optional rootfs HTTP |
+| Libvirt network | `k8snet` · `192.168.200.0/24` · bridge `virbr-k8s` | DHCP + static host entries |
+| DHCP dynamic pool | `192.168.200.150`–`200` | Unreserved leases |
 | API VIP / LB | `192.168.200.5:6443` | **HAProxy** on host → CP `:6443` (see §6) |
 | Ignition / join-info / artifacts | `http://192.168.200.1:8787` (or host LAN IP) | FastAPI installer (**auth required**) |
 | FCOS rootfs (optional) | `http://192.168.200.1:8000/...` | Live ISO `coreos.live.rootfs_url` |
 
-Workers are supported (`role: worker`); they use the same prepare/bootstrap path and join without `--control-plane`.
+Workers use the same prepare/bootstrap path and join without `--control-plane`. Hostnames/IPs are configurable in the GUI/CLI; the table above is the checked-in lab default.
 
 ---
 
@@ -60,42 +61,57 @@ Workers are supported (`role: worker`); they use the same prepare/bootstrap path
 
 ```text
 kubeops-engine/
-├── README.md                 # This product document
-├── k8snet.xml                # Libvirt NAT network definition
-├── installer/                # Product core: GUI + CLI + API + scripts embedded in Ignition
-│   ├── pyproject.toml        # Package kubeops-installer 1.0.7 · entrypoint kubeops-ignition
+├── README.md                      # This product document
+├── install-installer.sh           # One-shot host installer bootstrap (venv + systemd)
+├── k8snet.xml                     # Libvirt NAT network definition
+├── installer/                     # Product core: GUI + CLI + API + scripts embedded in Ignition
+│   ├── pyproject.toml             # Package kubeops-installer 1.0.8
+│   │                              #   entrypoints: kubeops-ignition · kubeops-install
 │   ├── requirements.txt
-│   ├── static/               # Web UI (index.html, app.js, styles.css)
-│   ├── artifacts/            # Host mirror (downloaded; gitignored)
-│   ├── output/               # Generated Ignition runs (gitignored)
+│   ├── static/                    # Web UI
+│   ├── artifacts/                 # Host mirror (gitignored)
+│   ├── output/                    # Generated Ignition runs (gitignored)
 │   └── kubeops_installer/
-│       ├── models.py         # ClusterSpec / NodeSpec validation
-│       ├── generator.py      # Butane render + butane compile + cluster.json
-│       ├── mirror.py         # Prefetch kube/CNI artifacts + SHA-256
-│       ├── security.py       # API Bearer / ?token= helpers
-│       ├── progress.py       # CP progress store for dashboard
-│       ├── app.py            # FastAPI GUI + join-info + /ign + /artifacts
-│       ├── cli.py            # kubeops-ignition CLI
+│       ├── models.py              # ClusterSpec / NodeSpec
+│       ├── generator.py           # Butane → Ignition + cluster.json
+│       ├── mirror.py              # Prefetch kube/CNI artifacts + SHA-256
+│       ├── security.py            # API Bearer / ?token=
+│       ├── progress.py            # CP progress store
+│       ├── app.py                 # FastAPI GUI + APIs
+│       ├── cli.py                 # kubeops-ignition CLI
+│       ├── service_ctl.py         # kubeops-install CLI (install/start/stop/status/version)
 │       ├── prepare-k8s-node.sh
 │       ├── bootstrap-cluster.sh
-│       └── report-progress.sh / kubeops-telemetry-*.sh
-├── bin/                      # Copies of prepare/bootstrap for host/legacy use
-├── scripts/                  # Host helpers (cleanup → KVM → VMs → HAProxy VIP → legacy)
-├── butane/ / ignition/       # Legacy static Butane/Ignition (pre-generator)
-├── ssh/                      # Lab SSH key material (private key gitignored)
-└── kube/config               # Admin kubeconfig after bootstrap (gitignored)
+│       ├── report-progress.sh
+│       └── kubeops-telemetry-agent.sh   # systemd CP progress agent
+├── bin/                           # Copies of prepare/bootstrap for host/legacy use
+├── scripts/
+│   ├── 00-host-cleanup.sh
+│   ├── 01-host-kvm-setup.sh
+│   ├── 02-create-vms.sh
+│   ├── 03-bootstrap-cluster.sh    # Legacy SSH bootstrap
+│   ├── 04-setup-haproxy-vip.sh
+│   ├── 05-setup-installer-service.sh    # Same as install-installer.sh
+│   ├── kubeops-installer.service
+│   └── kubeops-installer.env.example
+├── butane/ / ignition/            # Legacy static configs
+├── ssh/                           # Lab SSH key (private gitignored)
+└── kube/config                    # Admin kubeconfig after bootstrap (gitignored)
 ```
 
 ### 3.1 Ignition Installer (GUI + API)
 
 | Item | Detail |
 |------|--------|
-| Package | `kubeops-installer` |
-| Start | `python -m kubeops_installer` or `uvicorn` via CLI `serve` |
-| Default bind | Prefer lab NIC via `KUBEOPS_BIND` (default `0.0.0.0`); port **8787** (`KUBEOPS_PORT`) |
-| Auth | Fail-closed Bearer/`?token=` on join-info, artifacts, `/ign`, downloads (`KUBEOPS_API_TOKEN`) |
-| UI | Brand: **KubeOps Engine** — cluster / nodes / access wizard |
-| Stack | FastAPI · Uvicorn · Pydantic v2 · Butane binary on PATH |
+| Package | `kubeops-installer` **1.0.8** |
+| Preferred start | **systemd** `kubeops-installer.service` via `kubeops-install` / `install-installer.sh` |
+| Manual start | `python -m kubeops_installer` or `kubeops-ignition serve` |
+| Bind / port | `KUBEOPS_BIND` (default `0.0.0.0`) · `KUBEOPS_PORT` (default **8787**) |
+| Host env file | `/etc/kubeops/installer.env` (`0600`) — port, bind, `KUBEOPS_API_TOKEN` |
+| Restart policy | `Restart=always` · `RestartSec=3` |
+| Auth | Fail-closed Bearer / `?token=` on join-info, artifacts, `/ign`, downloads, progress |
+| UI | Brand: **KubeOps Engine** — cluster / nodes / access / **Progress** panel |
+| Stack | FastAPI · Uvicorn · Pydantic v2 · Butane on PATH |
 
 **HTTP surface**
 
@@ -103,19 +119,57 @@ kubeops-engine/
 |--------|------|------|---------|
 | `GET` | `/` | no | Installer UI |
 | `GET` | `/static/*` | no | UI assets |
-| `GET` | `/api/health` | no | Health (no secrets): butane, join-info present, artifact readiness |
-| `POST` | `/api/generate` | no* | Generate Butane/Ignition; returns `api_token` + `?token=` Ignition URLs |
+| `GET` | `/api/health` | no | Health: butane, join-info, artifacts, progress counts |
+| `POST` | `/api/generate` | no* | Generate Butane/Ignition; returns `api_token` + Ignition URLs |
 | `GET` | `/api/download/{name}.zip` | **yes** | Download generated zip |
-| `GET` | `/ign/{hostname}.ign` | **yes** (`?token=` for ISO) | Serve Ignition |
+| `GET` | `/ign/{hostname}.ign` | **yes** (`?token=` for ISO) | Serve Ignition (marks `ignition_fetched`) |
 | `GET`/`PUT`/`DELETE` | `/api/cluster/join-info` | **yes** | Publish / poll / clear join credentials |
+| `GET`/`DELETE` | `/api/cluster/progress` | **yes** | CP progress dashboard store |
+| `PUT`/`POST` | `/api/cluster/nodes/{hostname}/progress` | **yes** | Node progress heartbeat |
 | `POST` | `/api/artifacts/ensure` | **yes** | Prefetch host artifact mirror |
 | `GET` | `/artifacts/*` | **yes** | Checksummed kube/CNI mirror |
 
 \*Generate stays open so the UI can bootstrap a token; bind the installer to a trusted lab NIC. Set `KUBEOPS_REQUIRE_AUTH=0` only for break-glass.
 
-On GUI start and on generate (when auto-bootstrap is on), the product **prefetches** artifacts into `installer/artifacts/` and writes `checksums.json`.
+On start and on generate (when auto-bootstrap is on), the product **prefetches** artifacts into `installer/artifacts/` and writes `checksums.json`.
 
-### 3.2 CLI — `kubeops-ignition`
+### 3.2 Host CLI — `kubeops-install`
+
+Controls the **host** installer systemd service (not guest nodes).
+
+| Command | Root? | Purpose |
+|---------|-------|---------|
+| `kubeops-install install` | yes | `pip install -e` into venv, write unit + `/etc/kubeops/installer.env`, enable + start |
+| `kubeops-install start` | yes | `systemctl start kubeops-installer` |
+| `kubeops-install stop` | yes | `systemctl stop kubeops-installer` |
+| `kubeops-install status` | no | Unit state, PID, bind, HTTP `/api/health`, artifacts, progress |
+| `kubeops-install version` | no | Print package version (`1.0.8`) |
+
+**One-shot bootstrap (recommended from a clean checkout):**
+
+```bash
+sudo /root/kubeops-engine/install-installer.sh
+# equivalent: sudo /root/kubeops-engine/scripts/05-setup-installer-service.sh
+```
+
+What the one-shot does:
+
+1. Creates/updates `installer/.venv`
+2. `pip install -e ./installer`
+3. Symlinks `kubeops-install` and `kubeops-ignition` → `/usr/local/bin/`
+4. Runs `kubeops-install install` (unit + env + start on `:8787`)
+
+```bash
+kubeops-install status
+kubeops-install version
+sudo kubeops-install stop
+sudo kubeops-install start
+journalctl -u kubeops-installer -f
+# token / bind / port:
+sudo cat /etc/kubeops/installer.env
+```
+
+### 3.3 CLI — `kubeops-ignition`
 
 | Command | Purpose |
 |---------|---------|
@@ -130,11 +184,12 @@ On GUI start and on generate (when auto-bootstrap is on), the product **prefetch
 |------|---------|-------------|
 | `--node hostname:role[:ip]` | required (repeatable) | Node; role `control-plane` or `worker` |
 | `--ssh-key` / `--ssh-key-file` | required (≥1 key) | SSH public key(s) for `core` |
+| `--cluster-name` | `cluster` | Name used in output dir/zip: `YYYYMMDD-<name>` |
 | `--cni` | `calico` | `calico` \| `flannel` |
 | `--pod-cidr` | CNI default | Pod network CIDR |
 | `--k8s-version` | `v1.31.4` | Kubernetes version (`v` prefix optional) |
 | `--password` / `--password-env` | none | Optional password for `core` (SHA-512 hash in Ignition) |
-| `--out` | timestamp under `installer/output/` | Output directory |
+| `--out` | `YYYYMMDD-<cluster-name>` under `installer/output/` | Output directory |
 | `--serve-base` | `http://HOST:8787` | Base URL written into install hints / derived join & artifact URLs |
 | `--auto-bootstrap` | **on** | Embed zero-touch init/join |
 | `--no-auto-bootstrap` | — | Prepare CRI-O/kubeadm only |
@@ -144,7 +199,7 @@ On GUI start and on generate (when auto-bootstrap is on), the product **prefetch
 | `--api-token` | env / generated | Bearer token for join-info + artifacts + `/ign` |
 | `--bootstrap-token-ttl` | `24h` | kubeadm bootstrap token TTL (`0` blocked unless `KUBEOPS_ALLOW_TOKEN_TTL_ZERO=1`) |
 
-### 3.3 Cluster / node data model
+### 3.4 Cluster / node data model
 
 **NodeSpec**
 
@@ -158,6 +213,7 @@ On GUI start and on generate (when auto-bootstrap is on), the product **prefetch
 
 | Field | Default / notes |
 |-------|-----------------|
+| `cluster_name` | `cluster` — DNS-ish (`lab-ha`); drives output naming |
 | `cni` | `calico` |
 | `pod_cidr` | Calico `192.168.0.0/16` · Flannel `10.244.0.0/16` |
 | `k8s_version` | `v1.31.4` |
@@ -171,9 +227,9 @@ On GUI start and on generate (when auto-bootstrap is on), the product **prefetch
 | `api_token` | Generated if unset; embedded in Ignition for API auth |
 | `bootstrap_token_ttl` | `24h` (finite; `0` rejected by default) |
 
-### 3.4 Generated artifacts (per run)
+### 3.5 Generated artifacts (per run)
 
-Each generate writes a directory such as `installer/output/fresh-20261126T185708Z/`:
+Each generate writes `installer/output/YYYYMMDD-<cluster-name>/` and a sibling zip `YYYYMMDD-<cluster-name>.zip`. Only the **last 3** cluster directories (and their zips) are kept under `installer/output/`; older runs are deleted automatically.
 
 | File | Contents |
 |------|----------|
@@ -184,11 +240,11 @@ Each generate writes a directory such as `installer/output/fresh-20261126T185708
 | `.api-token` | `0600` token for `serve` / host env |
 | `install-hints.txt` | Kernel args with `?token=` Ignition URLs |
 | `manifest.json` | File list |
-| `{id}.zip` | Zip of public files (**excludes** `.api-token` / `.cluster-secrets.json`) |
+| `YYYYMMDD-<cluster-name>.zip` | Zip of public files (**excludes** `.api-token` / `.cluster-secrets.json`) |
 
 Output dirs are gitignored. Never commit `.api-token` or `.cluster-secrets.json`.
 
-### 3.5 What Ignition embeds on each node
+### 3.6 What Ignition embeds on each node
 
 | Path / unit | Purpose |
 |-------------|---------|
@@ -200,8 +256,11 @@ Output dirs are gitignored. Never commit `.api-token` or `.cluster-secrets.json`
 | `/etc/kubeops/cluster.env` | Bootstrap env mode `0600` — API token + checksums on all nodes; kubeadm token/cert-key **primary CP only** |
 | `/usr/local/bin/prepare-k8s-node.sh` | Node prepare script |
 | `/usr/local/bin/bootstrap-cluster.sh` | Node bootstrap script |
+| `/usr/local/bin/report-progress.sh` | CP progress PUT helper (host `curl`) |
+| `/usr/local/bin/kubeops-telemetry-agent.sh` | CP progress agent (markers + kubectl conditions) |
 | `prepare-k8s-node.service` | Oneshot; marker `/var/lib/k8s-node-prepared` |
 | `kubeops-bootstrap.service` | Oneshot after prepare; marker `/var/lib/k8s-bootstrapped`; restart on failure |
+| `kubeops-telemetry.timer` / `.service` | CP-only; polls every ~15s → installer progress API (`source: systemd`) |
 | `zincati.service` | **Masked** (disable auto OS updates during lab life) |
 | `core` user | SSH authorized keys; optional password hash |
 
@@ -213,7 +272,7 @@ Output dirs are gitignored. Never commit `.api-token` or `.cluster-secrets.json`
 | Other control-planes | `secondary` → `kubeadm join --control-plane` |
 | Workers | `worker` → `kubeadm join` |
 
-### 3.6 Node prepare — `prepare-k8s-node.sh`
+### 3.7 Node prepare — `prepare-k8s-node.sh`
 
 Runs once (unless incomplete), logs to `/var/log/kubeops-prepare.log`.
 
@@ -231,7 +290,7 @@ Runs once (unless incomplete), logs to `/var/log/kubeops-prepare.log`.
 | Downloads | Curl with retries (5 attempts × URL, plus curl `--retry`) |
 | Marker | `/var/lib/k8s-node-prepared` |
 
-### 3.7 Node bootstrap — `bootstrap-cluster.sh`
+### 3.8 Node bootstrap — `bootstrap-cluster.sh`
 
 Logs to `/var/log/kubeops-bootstrap.log`.
 
@@ -249,7 +308,7 @@ Logs to `/var/log/kubeops-bootstrap.log`.
 
 **Join-info payload fields:** `control_plane_endpoint`, `token`, `certificate_key`, `ca_cert_hash` (required), `k8s_version`, `published_at`. Host file `installer/output/.join-info.json` mode `0600`.
 
-### 3.8 Host artifact mirror — `mirror.py`
+### 3.9 Host artifact mirror — `mirror.py`
 
 Prefetch directory: `installer/artifacts/`
 
@@ -263,7 +322,7 @@ Prefetch directory: `installer/artifacts/`
 
 Served at `http://<serve-host>:8787/artifacts/...` (auth required). Writes `checksums.json` for SHA-256 pin/verify on guests. Nodes prefer this mirror over the public internet.
 
-### 3.9 Host scripts (optional / legacy)
+### 3.10 Host scripts
 
 | Script | Purpose |
 |--------|---------|
@@ -271,11 +330,13 @@ Served at `http://<serve-host>:8787/artifacts/...` (auth required). Writes `chec
 | `scripts/01-host-kvm-setup.sh` | Disk for libvirt images, KVM packages, pool, `k8snet`, install Butane |
 | `scripts/02-create-vms.sh` | Example `virt-install` ISO path for legacy Ignition HTTP |
 | `scripts/03-bootstrap-cluster.sh` | **Legacy** SSH-driven kubeadm (superseded by zero-touch Ignition bootstrap) |
-| `scripts/04-setup-haproxy-vip.sh` | Install HAProxy + API VIP `192.168.200.5:6443` (copy-paste alternative in §6) |
+| `scripts/04-setup-haproxy-vip.sh` | Install HAProxy + API VIP `192.168.200.5:6443` → CP `.100/.110/.120` |
+| `scripts/05-setup-installer-service.sh` | Full installer bootstrap (same as `install-installer.sh`) |
+| `install-installer.sh` | Repo-root wrapper for §3.2 one-shot |
 
-With auto-bootstrap Ignition, **prefer GUI/CLI generate + keep `:8787` up**; `03-bootstrap-cluster.sh` is not required for the zero-touch path.
+With auto-bootstrap Ignition, **prefer GUI generate + systemd installer**; `03-bootstrap-cluster.sh` is not required for the zero-touch path. See **§3.2** for `kubeops-install` details.
 
-### 3.10 Supporting assets
+### 3.11 Supporting assets
 
 | Asset | Detail |
 |-------|--------|
@@ -313,8 +374,10 @@ With auto-bootstrap Ignition, **prefer GUI/CLI generate + keep `:8787` up**; `03
 | Finite bootstrap token TTL | Yes | Default `24h` |
 | Zincati masked | Yes | Stable lab OS during runs |
 | Optional core password | Yes | SHA-512 via crypt |
-| Host HAProxy VIP script | Yes | `scripts/04-setup-haproxy-vip.sh` |
-| CP progress dashboard | Yes | Hybrid systemd + `kubeops-telemetry` static pod → `/api/cluster/progress` |
+| Host HAProxy VIP script | Yes | `scripts/04-setup-haproxy-vip.sh` (defaults `.100/.110/.120`) |
+| Host installer systemd | Yes | `install-installer.sh` / `kubeops-install` · `Restart=always` on `:8787` |
+| Host CLI `kubeops-install` | Yes | `install` · `start` · `stop` · `status` · `version` |
+| CP progress dashboard | Yes | Systemd-only `kubeops-telemetry.timer` → `/api/cluster/progress` |
 | Legacy SSH bootstrap script | Yes | Optional; not needed for zero-touch |
 | Host KVM setup scripts | Yes | Ubuntu-oriented lab bootstrap |
 
@@ -351,19 +414,22 @@ With auto-bootstrap Ignition, **prefer GUI/CLI generate + keep `:8787` up**; `03
 **Host prerequisites for HA zero-touch**
 
 1. Libvirt `k8snet` (or equivalent) and DHCP/static IPs matching the generated node list.  
-2. Installer listening on the `serve-base` host/port for the whole bootstrap window (`KUBEOPS_API_TOKEN` set).  
-3. Artifact mirror populated (`kubeops-ignition artifacts` or GUI generate).  
-4. **HAProxy (or other LB) on `control_plane_endpoint`** — see **§6** (`192.168.200.5:6443` → all CP `:6443`). Must be up **before** secondary joins.  
+2. Installer as systemd service on the `serve-base` host/port for the whole bootstrap window (`sudo install-installer.sh`; token in `/etc/kubeops/installer.env`).  
+3. Artifact mirror populated (automatic on generate / GUI start, or `kubeops-ignition artifacts`).  
+4. **HAProxy (or other LB) on `control_plane_endpoint`** — see **§6** (`192.168.200.5:6443` → `.100/.110/.120`). Must be up **before** secondary joins.  
 5. FCOS live ISO + optional rootfs HTTP for `coreos.live.rootfs_url`.
 
 ### Control-plane progress (dashboard)
 
-After generate, the UI **Progress** panel lists each CP as `pending`. The installer learns install started when the live ISO fetches `/ign/<host>.ign` (`ignition_fetched`). Guests then report via:
+After generate, the UI **Progress** panel lists each CP as `pending`. The installer learns install started when the live ISO fetches `/ign/<host>.ign` (`ignition_fetched`). Guests then report via **systemd only** (no busybox static pod):
 
-1. **systemd** `kubeops-telemetry.timer` + prepare/bootstrap hooks (`report-progress.sh`)
-2. **static pod** `kubeops-telemetry` in namespace `kubeops-telemetry` (`/etc/kubernetes/manifests/kubeops-telemetry.yaml`) after kubeadm
+| Phase source | Mechanism |
+|--------------|-----------|
+| Prepare / bootstrap hooks | `report-progress.sh` → PUT with `source: guest-script` |
+| Continuous agent | `kubeops-telemetry.timer` → `kubeops-telemetry-agent.sh` every ~15s |
+| Post-bootstrap | Host `kubectl` via node advertise IP (not VIP) for Ready / API / etcd / CNI conditions · `source: systemd` |
 
-API (auth required): `GET|DELETE /api/cluster/progress`, `PUT /api/cluster/nodes/{hostname}/progress`. Keep `:8787` up for the whole window.
+API (auth required): `GET|DELETE /api/cluster/progress`, `PUT|POST /api/cluster/nodes/{hostname}/progress`. Keep `:8787` up for the whole window (`kubeops-install status` to verify).
 
 ---
 
@@ -375,13 +441,15 @@ Multi control-plane kubeadm uses a shared **API endpoint**. On the KubeOps lab h
 |---------|-------------|
 | VIP | `192.168.200.5` |
 | Frontend | `192.168.200.5:6443` (TCP) |
-| Backends | `192.168.200.10/11/12:6443` (cp1/cp2/cp3) |
+| Backends | `192.168.200.100/110/120:6443` (control01/02/03) |
 | Bridge | `virbr-k8s` (libvirt `k8snet`) |
+| Persist VIP | `kubeops-api-vip.service` (waits for bridge; HAProxy starts after VIP) |
 
 ### 6.1 One-shot script
 
 ```bash
 sudo /root/kubeops-engine/scripts/04-setup-haproxy-vip.sh
+# defaults: VIP .5 → backends .100 .110 .120
 ```
 
 Optional overrides:
@@ -390,9 +458,9 @@ Optional overrides:
 sudo env \
   KUBEOPS_API_VIP=192.168.200.5 \
   KUBEOPS_VIP_BRIDGE=virbr-k8s \
-  KUBEOPS_CP1=192.168.200.10 \
-  KUBEOPS_CP2=192.168.200.11 \
-  KUBEOPS_CP3=192.168.200.12 \
+  KUBEOPS_CP1=192.168.200.100 \
+  KUBEOPS_CP2=192.168.200.110 \
+  KUBEOPS_CP3=192.168.200.120 \
   /root/kubeops-engine/scripts/04-setup-haproxy-vip.sh
 ```
 
@@ -451,9 +519,9 @@ frontend k8s-api
 backend k8s-api-be
   balance roundrobin
   option tcp-check
-  server cp1 192.168.200.10:6443 check fall 3 rise 2
-  server cp2 192.168.200.11:6443 check fall 3 rise 2
-  server cp3 192.168.200.12:6443 check fall 3 rise 2
+  server cp1 192.168.200.100:6443 check fall 3 rise 2
+  server cp2 192.168.200.110:6443 check fall 3 rise 2
+  server cp3 192.168.200.120:6443 check fall 3 rise 2
 EOF
 
 # 5) Validate + start
@@ -481,74 +549,95 @@ Use **`192.168.200.5:6443`** as `--control-plane-endpoint` / GUI “Control-plan
 
 ---
 
-## 7. Quick start
+## 7. Quick start (from scratch)
 
-### 7.1 Installer
+### 7.1 Host prep (once)
 
 ```bash
-cd /root/kubeops-engine/installer
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
+cd /root/kubeops-engine
 
-# Prefetch HA VIP first for multi-CP (see §6)
-sudo /root/kubeops-engine/scripts/04-setup-haproxy-vip.sh
+# Optional: strip host Kubernetes so this machine is hypervisor-only
+# sudo ./scripts/00-host-cleanup.sh
 
-# GUI + API (preferred for zero-touch — leave running)
-# Prefer binding to the lab NIC in production: export KUBEOPS_BIND=192.168.200.1
-python -m kubeops_installer
-# → http://0.0.0.0:8787/  (auth enabled; token printed / written on generate)
+sudo ./scripts/01-host-kvm-setup.sh          # KVM, pool, k8snet, Butane
+sudo ./scripts/04-setup-haproxy-vip.sh       # VIP .5 + HAProxy → .100/.110/.120
 ```
 
-### 7.2 CLI generate (3-CP HA example)
+### 7.2 Installer package + systemd service
 
 ```bash
-source /root/kubeops-engine/installer/.venv/bin/activate
+sudo ./install-installer.sh
+kubeops-install status
+kubeops-install version
+# GUI: http://192.168.200.1:8787/  (or http://127.0.0.1:8787/)
+# Token: sudo grep KUBEOPS_API_TOKEN /etc/kubeops/installer.env
+```
+
+Day-2 control:
+
+```bash
+sudo kubeops-install start
+sudo kubeops-install stop
+kubeops-install status
+journalctl -u kubeops-installer -f
+```
+
+### 7.3 Generate cluster (GUI or CLI)
+
+**GUI (preferred):** open the installer URL → fill nodes (see §2) → Generate → keep Progress panel open.
+
+**CLI example (3-CP + worker):**
+
+```bash
+TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
 
 kubeops-ignition generate \
   --ssh-key-file /root/kubeops-engine/ssh/id_ed25519.pub \
-  --node cp1:control-plane:192.168.200.10 \
-  --node cp2:control-plane:192.168.200.11 \
-  --node cp3:control-plane:192.168.200.12 \
+  --node control01.kubeops.com:control-plane:192.168.200.100 \
+  --node control02.kubeops.com:control-plane:192.168.200.110 \
+  --node control03.kubeops.com:control-plane:192.168.200.120 \
+  --node worker01.kubeops.com:worker:192.168.200.130 \
   --cni calico \
   --control-plane-endpoint 192.168.200.5:6443 \
   --serve-base http://192.168.200.1:8787 \
+  --api-token "$TOKEN" \
   --bootstrap-token-ttl 24h \
-  --out ./output/my-ha
-
-# Serve Ignition + join-info + artifacts (loads .api-token automatically)
-kubeops-ignition serve --dir ./output/my-ha --port 8787 --bind 0.0.0.0
-# or: export KUBEOPS_API_TOKEN=$(cat ./output/my-ha/.api-token)
+  --out /root/kubeops-engine/installer/output/my-ha
 ```
 
-### 7.3 Prefetch artifacts only
+With `kubeops-installer.service` already running you do **not** need a separate `kubeops-ignition serve` — use the GUI generate path or point `serve` only if you are not using the systemd unit.
+
+### 7.4 Prefetch artifacts only
 
 ```bash
 kubeops-ignition artifacts --k8s-version v1.31.4
 ```
 
-### 7.4 ISO kernel arguments (from `install-hints.txt`)
+### 7.5 ISO kernel arguments (from `install-hints.txt`)
 
 ```text
 ignition.platform.id=metal
 coreos.inst.install_dev=/dev/vda
-coreos.inst.ignition_url=http://192.168.200.1:8787/ign/cp1.ign?token=<KUBEOPS_API_TOKEN>
+coreos.inst.ignition_url=http://192.168.200.1:8787/ign/control01.kubeops.com.ign?token=<KUBEOPS_API_TOKEN>
 ```
 
-(Plus console / `coreos.live.rootfs_url` as required by your live ISO setup. The `?token=` query is required when installer auth is enabled.)
+(Plus console / `coreos.live.rootfs_url` as required by your live ISO. The `?token=` query is required when installer auth is enabled.)
 
-### 7.5 Access the cluster
+### 7.6 Access the cluster
 
 ```bash
-# From primary after bootstrap, or:
 export KUBECONFIG=/root/kubeops-engine/kube/config
 kubectl get nodes -o wide
 kubectl get pods -n kubeops-cni
 kubectl get pods,svc -n kubeops-dns
 curl -sk https://192.168.200.5:6443/readyz
 
-ssh -i /root/kubeops-engine/ssh/id_ed25519 core@192.168.200.10
-# logs: sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -f
+# Progress API
+TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/cluster/progress | jq
+
+ssh -i /root/kubeops-engine/ssh/id_ed25519 core@192.168.200.100
+# logs: sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -u kubeops-telemetry -f
 #        sudo tail -f /var/log/kubeops-prepare.log /var/log/kubeops-bootstrap.log
 ```
 
@@ -574,21 +663,34 @@ ssh -i /root/kubeops-engine/ssh/id_ed25519 core@192.168.200.10
 
 ## 9. Environment variables
 
+### 9.1 Host installer (`/etc/kubeops/installer.env`)
+
+Written by `kubeops-install install` / `install-installer.sh` (`chmod 600`):
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `KUBEOPS_PORT` | `8787` | Fixed listen port (avoids `_pick_port` drift under systemd) |
+| `KUBEOPS_BIND` | `0.0.0.0` | Prefer lab NIC e.g. `192.168.200.1` in production |
+| `KUBEOPS_API_TOKEN` | generated / reused | Bearer / `?token=` for join-info, artifacts, `/ign`, progress |
+| `KUBEOPS_REQUIRE_AUTH` | `1` | Set `0` only for break-glass |
+
+After editing the env file: `sudo systemctl restart kubeops-installer`.
+
+### 9.2 Other host / guest variables
+
 | Variable | Where | Purpose |
 |----------|--------|---------|
-| `KUBEOPS_PORT` | Host installer | Force listen port (default `8787`) |
-| `KUBEOPS_BIND` | Host installer | Bind address (prefer lab NIC, e.g. `192.168.200.1`) |
-| `KUBEOPS_API_TOKEN` | Host installer / guests | Bearer / `?token=` for join-info, artifacts, `/ign` |
-| `KUBEOPS_REQUIRE_AUTH` | Host installer | Set `0` only for break-glass (auth off) |
-| `KUBEOPS_K8S_VERSION` | Host installer start | Default version for artifact warm-up |
+| `KUBEOPS_K8S_VERSION` | Host process env | Default version for artifact warm-up |
 | `KUBEOPS_SERVE_DIR` | CLI `serve` | Directory of `.ign` files |
 | `KUBEOPS_API_VIP` | `04-setup-haproxy-vip.sh` | VIP address (default `192.168.200.5`) |
 | `KUBEOPS_VIP_BRIDGE` | `04-setup-haproxy-vip.sh` | Bridge iface (default `virbr-k8s`) |
-| `KUBEOPS_CP1`/`CP2`/`CP3` | `04-setup-haproxy-vip.sh` | Backend CP IPs |
+| `KUBEOPS_CP1`/`CP2`/`CP3` | `04-setup-haproxy-vip.sh` | Backend CP IPs (default `.100/.110/.120`) |
+| `KUBEOPS_PROGRESS_SOURCE` | Guest `report-progress.sh` | Override progress `source` field |
+| `KUBEOPS_PROGRESS_CONDITIONS` | Guest `report-progress.sh` | Optional JSON conditions object |
 | `KUBEOPS_*` in `/etc/kubeops/cluster.env` | Guests | Full bootstrap contract |
 
 Guest `cluster.env` keys include:  
-`KUBEOPS_AUTO_BOOTSTRAP`, `KUBEOPS_ROLE`, `KUBEOPS_BOOTSTRAP`, `KUBEOPS_HOSTNAME`, `KUBEOPS_ADVERTISE_IP`, `KUBEOPS_CONTROL_PLANE_ENDPOINT`, `KUBEOPS_POD_CIDR`, `KUBEOPS_CNI`, `KUBEOPS_K8S_VERSION`, `KUBEOPS_JOIN_INFO_URL`, `KUBEOPS_API_TOKEN`, `KUBEOPS_BOOTSTRAP_TOKEN`, `KUBEOPS_CERTIFICATE_KEY`, `KUBEOPS_BOOTSTRAP_TOKEN_TTL`, `KUBEOPS_CRI_SOCKET`, `KUBEOPS_ARTIFACT_BASE`, `KUBEOPS_ARTIFACT_CHECKSUMS`.
+`KUBEOPS_AUTO_BOOTSTRAP`, `KUBEOPS_ROLE`, `KUBEOPS_BOOTSTRAP`, `KUBEOPS_HOSTNAME`, `KUBEOPS_ADVERTISE_IP`, `KUBEOPS_CONTROL_PLANE_ENDPOINT`, `KUBEOPS_POD_CIDR`, `KUBEOPS_CNI`, `KUBEOPS_CNI_NAMESPACE`, `KUBEOPS_DNS_NAMESPACE`, `KUBEOPS_K8S_VERSION`, `KUBEOPS_JOIN_INFO_URL`, `KUBEOPS_PROGRESS_URL`, `KUBEOPS_API_TOKEN`, `KUBEOPS_BOOTSTRAP_TOKEN`, `KUBEOPS_CERTIFICATE_KEY`, `KUBEOPS_BOOTSTRAP_TOKEN_TTL`, `KUBEOPS_CRI_SOCKET`, `KUBEOPS_ARTIFACT_BASE`, `KUBEOPS_ARTIFACT_CHECKSUMS`.
 
 ---
 
@@ -606,8 +708,8 @@ Guest `cluster.env` keys include:
 | Butane document | variant `fcos` · version `1.5.0` |
 | Pause image | `registry.k8s.io/pause:3.10` |
 | Python | ≥ 3.10 |
-| Installer package | **1.0.7** (stable) |
-| FastAPI app | **1.0.7** |
+| Installer package | **1.0.8** (stable) |
+| FastAPI app | **1.0.8** |
 
 ---
 
@@ -615,22 +717,34 @@ Guest `cluster.env` keys include:
 
 | Marker / check | Meaning |
 |----------------|---------|
-| `/var/lib/k8s-node-prepared` | Prepare succeeded |
-| `/var/lib/k8s-bootstrapped` | Init or join succeeded |
-| `systemctl is-active crio` | CRI-O up |
+| `kubeops-install status` | Host installer unit + HTTP health |
+| `systemctl is-active kubeops-installer` | Installer service up |
+| `systemctl is-active haproxy kubeops-api-vip` | VIP + LB up |
+| `/var/lib/k8s-node-prepared` | Guest prepare succeeded |
+| `/var/lib/k8s-bootstrapped` | Guest init or join succeeded |
+| `systemctl is-active crio` | Guest CRI-O up |
+| `systemctl is-active kubeops-telemetry.timer` | CP progress agent timer |
 | `https://192.168.200.5:6443/readyz` | HA API VIP healthy |
 | `kubectl get nodes` | All Ready |
-| `GET /api/health` | Installer + artifacts + join-info status |
+| `GET /api/health` | Installer + artifacts + progress counts |
+| `GET /api/cluster/progress` | Per-CP phase / percent / conditions |
 | `GET /api/cluster/join-info` | Credentials published (404 until primary finishes) |
 
 ```bash
+kubeops-install status
+systemctl is-active haproxy kubeops-api-vip
+ip -4 addr show virbr-k8s | grep 192.168.200.5
+ss -lntp | grep -E '8787|6443'
+
 virsh list --all
 virsh net-dhcp-leases k8snet
 kubectl get nodes -o wide
 kubectl get pods -n kubeops-cni
 kubectl get pods,svc -n kubeops-dns
 curl -sk https://192.168.200.5:6443/readyz
-curl -s http://192.168.200.1:8787/api/health | jq
+curl -s http://127.0.0.1:8787/api/health | jq
+TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
+curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/cluster/progress | jq
 ```
 
 ---
@@ -639,11 +753,12 @@ curl -s http://192.168.200.1:8787/api/health | jq
 
 - **Hypervisor-only host:** `00-host-cleanup.sh` removes host kubelet/containerd so Kubernetes runs only in guests.  
 - **AppArmor / Ignition:** For fw_cfg Ignition injection, QEMU may need `security_driver = "none"` in `/etc/libvirt/qemu.conf`. The ISO path uses HTTP Ignition URLs instead.  
-- **HAProxy VIP:** Build with §6 / `scripts/04-setup-haproxy-vip.sh` **before** multi-CP joins; secondaries join the VIP, not a node IP.  
-- **Installer must stay up** until all nodes have joined (auth join-info + `/artifacts`).  
+- **HAProxy VIP:** Build with §6 / `scripts/04-setup-haproxy-vip.sh` **before** multi-CP joins; secondaries join the VIP, not a node IP. VIP unit waits for `virbr-k8s`; HAProxy starts after VIP (bind failure if VIP missing).  
+- **Installer must stay up** until all nodes have joined — use `kubeops-install` / systemd (`Restart=always`), not a manual nohup session.  
+- **Progress telemetry** is systemd-only on CPs (no busybox static pod / Docker Hub pull for telemetry).  
 - **Flexvolume:** kube-controller-manager path remapped for FCOS immutability.  
 - **conntrack-tools:** Layered via rpm-ostree for kube-proxy/kubeadm.  
-- **Secrets:** Do not commit `installer/output/`, `.api-token`, `.cluster-secrets.json`, `.join-info.json`, `kube/config`, or private SSH keys (see `.gitignore`).
+- **Secrets:** Do not commit `installer/output/`, `.api-token`, `.cluster-secrets.json`, `.join-info.json`, `/etc/kubeops/installer.env`, `kube/config`, or private SSH keys (see `.gitignore`).
 
 ---
 
@@ -652,7 +767,8 @@ curl -s http://192.168.200.1:8787/api/health | jq
 | Control | Behavior |
 |---------|----------|
 | API auth | Fail-closed `KUBEOPS_API_TOKEN` on join-info, `/artifacts`, `/ign`, downloads (Bearer or `?token=`) |
-| Bind | Set `KUBEOPS_BIND` to the lab bridge IP — do not expose `:8787` to untrusted nets |
+| Bind | Prefer `KUBEOPS_BIND=192.168.200.1` in `/etc/kubeops/installer.env` — do not expose `:8787` to untrusted nets |
+| Host service | Run via `kubeops-installer.service` only; rotate token by editing env + `systemctl restart` |
 | Bootstrap secrets | kubeadm token + certificate key only on **primary** Ignition; secondaries fetch via auth API |
 | `cluster.json` | Redacted; secrets only in `.cluster-secrets.json` / `.api-token` (`0600`, not zipped) |
 | Token TTL | Default `24h`; `ttl=0` rejected unless `KUBEOPS_ALLOW_TOKEN_TTL_ZERO=1` |
@@ -681,4 +797,4 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 
 ## 15. License / project status
 
-Stable release **1.0.7** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, and **kubeops-telemetry** control-plane progress on the installer dashboard. The Ignition zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+Stable release **1.0.8** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer** (`kubeops-install` / `install-installer.sh`), HAProxy VIP helpers, and **systemd-only** control-plane progress (`kubeops-telemetry.timer`) on the installer dashboard. The Ignition zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.

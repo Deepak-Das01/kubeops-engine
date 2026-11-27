@@ -1,6 +1,58 @@
 (() => {
   const DEFAULT_CIDR = { calico: "192.168.0.0/16", flannel: "10.244.0.0/16" };
 
+  const navToggle = document.getElementById("navToggle");
+  const sidebarBackdrop = document.getElementById("sidebarBackdrop");
+  if (navToggle) {
+    navToggle.addEventListener("click", () => {
+      const open = !document.body.classList.contains("nav-open");
+      document.body.classList.toggle("nav-open", open);
+      if (sidebarBackdrop) sidebarBackdrop.hidden = !open;
+    });
+  }
+  if (sidebarBackdrop) {
+    sidebarBackdrop.addEventListener("click", () => {
+      document.body.classList.remove("nav-open");
+      sidebarBackdrop.hidden = true;
+    });
+  }
+
+  let docsLoaded = false;
+  async function loadDocs() {
+    const root = document.getElementById("docsRoot");
+    if (!root || docsLoaded) return;
+    try {
+      const res = await fetch("/static/docs-content.html?v=1");
+      if (!res.ok) throw new Error("docs fetch failed");
+      root.innerHTML = await res.text();
+      docsLoaded = true;
+    } catch (err) {
+      root.innerHTML = `<p class="hint" style="color:var(--danger)">Failed to load documentation: ${err}</p>`;
+    }
+  }
+
+  function showPage(name) {
+    document.querySelectorAll(".page").forEach((el) => {
+      const on = el.dataset.page === name;
+      el.classList.toggle("active", on);
+      el.hidden = !on;
+    });
+    document.querySelectorAll(".nav-item[data-page]").forEach((el) => {
+      const on = el.dataset.page === name;
+      el.classList.toggle("active", on);
+      if (on) el.setAttribute("aria-current", "page");
+      else el.removeAttribute("aria-current");
+    });
+    document.body.classList.remove("nav-open");
+    if (sidebarBackdrop) sidebarBackdrop.hidden = true;
+    if (name === "monitor") refreshProgress();
+    if (name === "docs") loadDocs();
+  }
+
+  document.querySelectorAll(".nav-item[data-page]").forEach((btn) => {
+    btn.addEventListener("click", () => showPage(btn.dataset.page));
+  });
+
   const nodesEl = document.getElementById("nodes");
   const cniEl = document.getElementById("cni");
   const podCidrEl = document.getElementById("podCidr");
@@ -9,6 +61,7 @@
   const downloadLink = document.getElementById("downloadLink");
   const progressPanel = document.getElementById("progressPanel");
   const progressList = document.getElementById("progressList");
+  const progressEmpty = document.getElementById("progressEmpty");
   let progressTimer = null;
 
   function apiToken() {
@@ -30,10 +83,11 @@
       String(a.hostname).localeCompare(String(b.hostname))
     );
     if (!rows.length) {
-      progressPanel.hidden = true;
+      progressList.innerHTML = "";
+      if (progressEmpty) progressEmpty.hidden = false;
       return;
     }
-    progressPanel.hidden = false;
+    if (progressEmpty) progressEmpty.hidden = true;
     progressList.innerHTML = rows
       .map((n) => {
         const phase = n.phase || "pending";
@@ -129,9 +183,9 @@
   document.getElementById("addNode").addEventListener("click", () => addNode());
 
   // defaults: 3 control planes (HA lab)
-  addNode("cp1", "control-plane", "192.168.200.10");
-  addNode("cp2", "control-plane", "192.168.200.11");
-  addNode("cp3", "control-plane", "192.168.200.12");
+  addNode("control01.kubeops.com", "control-plane", "192.168.200.100");
+  addNode("control02.kubeops.com", "control-plane", "192.168.200.110");
+  addNode("control03.kubeops.com", "control-plane", "192.168.200.120");
   syncCidrPlaceholder();
 
   function formatApiError(data) {
@@ -194,7 +248,14 @@
     const serveHost = hostInput.value.trim() || "192.168.200.1";
     const servePort = Number(window.location.port) || 8787;
     const autoBootstrap = document.getElementById("autoBootstrap").value === "1";
+    const clusterName = (document.getElementById("clusterName").value || "").trim();
+    if (!clusterName) {
+      showStatus("Cluster name is required.", false);
+      document.getElementById("clusterName").focus();
+      return;
+    }
     const body = {
+      cluster_name: clusterName,
       cni: cniEl.value,
       pod_cidr: podCidrEl.value.trim() || null,
       k8s_version: document.getElementById("k8sVersion").value.trim(),
@@ -228,7 +289,7 @@
         }
       }
       showStatus(
-        `Generated ${data.id}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}\nauth=${data.auth_required ? "required" : "off"}`,
+        `Generated ${data.id}\ncluster=${data.cluster_name || clusterName}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}\nauth=${data.auth_required ? "required" : "off"}\nzip=${data.zip || "-"}`,
         true
       );
       downloadLink.href = data.download_url;
@@ -252,6 +313,7 @@
         renderProgress(data.progress);
       }
       startProgressPolling();
+      showPage("monitor");
     } catch (err) {
       showStatus(String(err.message || err), false);
     }

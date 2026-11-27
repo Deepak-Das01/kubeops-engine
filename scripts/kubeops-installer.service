@@ -1,0 +1,24 @@
+[Unit]
+Description=KubeOps Engine Ignition installer (GUI + API + artifacts)
+Documentation=file:///root/kubeops-engine/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/kubeops-engine/installer
+EnvironmentFile=-/etc/kubeops/installer.env
+ExecStart=/root/kubeops-engine/installer/.venv/bin/python -m kubeops_installer
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+# Fixed listen port via KUBEOPS_PORT in EnvironmentFile (default 8787)
+# Avoid port drift from _pick_port() when 8787 is briefly busy during restart
+KillMode=mixed
+
+# Hardening (lab host; keep writable for output/artifacts)
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
