@@ -72,6 +72,8 @@ def render_cluster_env(
         f"KUBEOPS_CONTROL_PLANE_ENDPOINT={spec.control_plane_endpoint or ''}",
         f"KUBEOPS_POD_CIDR={spec.pod_cidr or ''}",
         f"KUBEOPS_CNI={spec.cni}",
+        "KUBEOPS_CNI_NAMESPACE=kubeops-cni",
+        "KUBEOPS_DNS_NAMESPACE=kubeops-dns",
         f"KUBEOPS_K8S_VERSION={spec.k8s_version}",
         f"KUBEOPS_JOIN_INFO_URL={spec.join_info_url or ''}",
         f"KUBEOPS_BOOTSTRAP_TOKEN={token}",
@@ -204,12 +206,13 @@ systemd:
         Description=Install CRI-O and kubeadm stack (KubeOps Engine)
         After=network-online.target
         Wants=network-online.target
-        ConditionPathExists=!/var/lib/k8s-node-prepared
         [Service]
         Type=oneshot
         RemainAfterExit=yes
         ExecStart=/usr/local/bin/prepare-k8s-node.sh
         TimeoutStartSec=0
+        Restart=on-failure
+        RestartSec=20
         [Install]
         WantedBy=multi-user.target
 {bootstrap_unit}    - name: zincati.service

@@ -52,15 +52,6 @@
   });
 
   document.getElementById("addNode").addEventListener("click", () => addNode());
-  document.getElementById("startBtn").addEventListener("click", () => {
-    document.getElementById("wizard").classList.add("active");
-    document.getElementById("wizard").scrollIntoView({ behavior: "smooth" });
-  });
-  document.querySelector('a[href="#wizard"]').addEventListener("click", (e) => {
-    e.preventDefault();
-    document.getElementById("wizard").classList.add("active");
-    document.getElementById("wizard").scrollIntoView({ behavior: "smooth" });
-  });
 
   // defaults: 3 control planes (HA lab)
   addNode("cp1", "control-plane", "192.168.200.10");

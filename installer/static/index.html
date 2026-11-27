@@ -7,23 +7,18 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Oxanium:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body>
   <div class="app">
     <section class="hero" id="hero">
       <h1 class="brand">KubeOps <span>Engine</span></h1>
       <p>Build Fedora CoreOS Ignition for zero-touch clusters — CRI-O, kubeadm, Calico, and auto join after first boot.</p>
-      <div class="hero-actions">
-        <button type="button" class="btn btn-primary" id="startBtn">Open installer</button>
-        <a class="btn btn-ghost" href="#wizard">Skip to form</a>
-      </div>
     </section>
 
     <section class="wizard active" id="wizard">
       <div class="topbar">
         <div class="mini-brand">KubeOps <span>Engine</span></div>
-        <div class="hint" style="color:var(--mist);font-size:0.85rem">Nodes self-bootstrap after Ignition — keep this API up for join-info + /artifacts</div>
       </div>
 
       <div class="panel">
@@ -84,6 +79,6 @@
       </div>
     </section>
   </div>
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

@@ -7,6 +7,12 @@ mkdir -p "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
 echo "=== prepare $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
 
+# Stale marker after reboot without layered cri-o — force a real re-prepare
+if [ -f "$MARKER" ] && ! rpm -q cri-o >/dev/null 2>&1; then
+  echo "stale prepare marker without cri-o package — clearing"
+  rm -f "$MARKER"
+fi
+
 if [ -f "$MARKER" ] && systemctl is-active --quiet crio; then
   # Keep CRI-O watchdog disabled across boots
   mkdir -p /etc/systemd/system/crio.service.d
@@ -80,17 +86,21 @@ fetch_bin() {
   chmod +x "$dest"
 }
 
-# Layer CRI-O + conntrack from Fedora (native on FCOS)
+# Layer CRI-O + conntrack from Fedora (native on FCOS).
+# Prefer staged install + reboot so packages survive host/guest reboots
+# (apply-live alone has been observed to vanish after unexpected reboot).
 NEED_OSTREE=0
 rpm -q cri-o >/dev/null 2>&1 || NEED_OSTREE=1
 command -v conntrack >/dev/null 2>&1 || NEED_OSTREE=1
 if [ "$NEED_OSTREE" = "1" ]; then
-  rpm-ostree install -y --apply-live cri-o cri-tools conntrack-tools \
-    || { rpm-ostree install -y cri-o cri-tools conntrack-tools; touch /var/lib/k8s-needs-reboot; }
+  echo "layering cri-o via rpm-ostree (will reboot)"
+  rpm-ostree install -y cri-o cri-tools conntrack-tools
+  touch /var/lib/k8s-needs-reboot
 fi
 
 if [ -f /var/lib/k8s-needs-reboot ]; then
   rm -f /var/lib/k8s-needs-reboot
+  # Do not write MARKER yet — continue after reboot
   systemctl reboot
   exit 0
 fi
@@ -122,6 +132,14 @@ additionalimagestores = []
 [storage.options.overlay]
 mountopt = "nodev,metacopy=on"
 CFG
+
+# FCOS /usr is read-only — never let CRI-O default to /usr/libexec/cni
+cat > /etc/crio/crio.conf.d/00-network.conf <<'EOF'
+[crio.network]
+plugin_dirs = [
+	"/opt/cni/bin",
+]
+EOF
 
 cat > /etc/crio/crio.conf.d/02-cgroup-manager.conf <<'EOF'
 [crio.runtime]

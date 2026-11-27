@@ -35,6 +35,8 @@ set +a
 : "${KUBEOPS_CONTROL_PLANE_ENDPOINT:=}"
 : "${KUBEOPS_POD_CIDR:=192.168.0.0/16}"
 : "${KUBEOPS_CNI:=calico}"
+: "${KUBEOPS_CNI_NAMESPACE:=kubeops-cni}"
+: "${KUBEOPS_DNS_NAMESPACE:=kubeops-dns}"
 : "${KUBEOPS_K8S_VERSION:=v1.31.4}"
 : "${KUBEOPS_JOIN_INFO_URL:=}"
 : "${KUBEOPS_BOOTSTRAP_TOKEN:=}"
@@ -217,6 +219,7 @@ curl_retry() {
 install_cni() {
   export KUBECONFIG=/etc/kubernetes/admin.conf
   local i
+  local cni_ns="${KUBEOPS_CNI_NAMESPACE:-kubeops-cni}"
   for i in $(seq 1 60); do
     if kubectl get --raw=/readyz >/dev/null 2>&1; then
       break
@@ -224,12 +227,27 @@ install_cni() {
     sleep 3
   done
 
+  # Dedicated CNI namespace (not kube-system) for every cluster
+  kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${cni_ns}
+  labels:
+    name: ${cni_ns}
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged
+EOF
+
   case "$KUBEOPS_CNI" in
     calico)
       curl_retry /tmp/calico.yaml "$KUBEOPS_CALICO_MANIFEST" \
         "https://raw.githubusercontent.com/projectcalico/calico/v3.29.1/manifests/calico.yaml"
       sed -i 's|# - name: CALICO_IPV4POOL_CIDR|- name: CALICO_IPV4POOL_CIDR|' /tmp/calico.yaml
       sed -i "s|#   value: \"192.168.0.0/16\"|  value: \"${KUBEOPS_POD_CIDR}\"|" /tmp/calico.yaml
+      # Stock manifest targets kube-system — retarget to kubeops-cni
+      sed -i "s#namespace: kube-system#namespace: ${cni_ns}#g" /tmp/calico.yaml
       kubectl apply -f /tmp/calico.yaml
       ;;
     flannel)
@@ -238,6 +256,9 @@ install_cni() {
       if [ "$KUBEOPS_POD_CIDR" != "10.244.0.0/16" ]; then
         sed -i "s#10.244.0.0/16#${KUBEOPS_POD_CIDR}#g" /tmp/kube-flannel.yml
       fi
+      # Stock flannel uses kube-flannel — retarget to kubeops-cni
+      sed -i "s#name: kube-flannel#name: ${cni_ns}#g" /tmp/kube-flannel.yml
+      sed -i "s#namespace: kube-flannel#namespace: ${cni_ns}#g" /tmp/kube-flannel.yml
       kubectl apply -f /tmp/kube-flannel.yml
       ;;
     *)
@@ -245,6 +266,121 @@ install_cni() {
       return 1
       ;;
   esac
+  echo "CNI ${KUBEOPS_CNI} applied in namespace ${cni_ns}"
+}
+
+# Rewrite namespaced fields and drop status/metadata noise for kubectl apply
+_k8s_renamespace_yaml() {
+  local to_ns="$1"
+  awk -v to="$to_ns" '
+    BEGIN { skip=0 }
+    /^status:/ { skip=1; next }
+    skip==1 {
+      if ($0 ~ /^[^ \t]/) { skip=0 } else { next }
+    }
+    /^  managedFields:/ { skip=2; next }
+    skip==2 {
+      if ($0 ~ /^  [^ ]/ && $0 !~ /^  managedFields:/) { skip=0 }
+      else if ($0 ~ /^[^ ]/) { skip=0 }
+      else { next }
+    }
+    /^  resourceVersion:/ { next }
+    /^  uid:/ { next }
+    /^  creationTimestamp:/ { next }
+    /^  generation:/ { next }
+    /^  selfLink:/ { next }
+    /^[[:space:]]*namespace:[[:space:]]*/ {
+      sub(/namespace:[[:space:]]*.*/, "namespace: " to)
+    }
+    { print }
+  '
+}
+
+relocate_coredns() {
+  export KUBECONFIG=/etc/kubernetes/admin.conf
+  local dns_ns="${KUBEOPS_DNS_NAMESPACE:-kubeops-dns}"
+  local cluster_ip
+  local i
+
+  if ! kubectl get deploy coredns -n kube-system >/dev/null 2>&1; then
+    echo "coredns not in kube-system — nothing to relocate"
+    return 0
+  fi
+
+  echo "relocating CoreDNS kube-system → ${dns_ns}"
+  kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${dns_ns}
+  labels:
+    name: ${dns_ns}
+    kubernetes.io/metadata.name: ${dns_ns}
+EOF
+
+  cluster_ip=$(kubectl get svc kube-dns -n kube-system -o jsonpath='{.spec.clusterIP}')
+  echo "preserving kube-dns ClusterIP=${cluster_ip}"
+
+  kubectl get sa coredns -n kube-system -o yaml \
+    | _k8s_renamespace_yaml "$dns_ns" | kubectl apply -f -
+  kubectl get cm coredns -n kube-system -o yaml \
+    | _k8s_renamespace_yaml "$dns_ns" | kubectl apply -f -
+
+  kubectl patch clusterrolebinding system:coredns --type=json \
+    -p="[{\"op\":\"replace\",\"path\":\"/subjects/0/namespace\",\"value\":\"${dns_ns}\"}]"
+
+  kubectl get deploy coredns -n kube-system -o yaml \
+    | _k8s_renamespace_yaml "$dns_ns" | kubectl apply -f -
+
+  # Move Service last; ClusterIP must stay (kubelet --cluster-dns)
+  kubectl get svc kube-dns -n kube-system -o yaml \
+    | _k8s_renamespace_yaml "$dns_ns" > /tmp/kubeops-kube-dns-svc.yaml
+  kubectl delete svc kube-dns -n kube-system --wait=true
+  if ! kubectl apply -f /tmp/kubeops-kube-dns-svc.yaml; then
+    kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-dns
+  namespace: ${dns_ns}
+  labels:
+    k8s-app: kube-dns
+    kubernetes.io/cluster-service: "true"
+    kubernetes.io/name: "KubeDNS"
+spec:
+  clusterIP: ${cluster_ip}
+  selector:
+    k8s-app: kube-dns
+  ports:
+  - name: dns
+    port: 53
+    protocol: UDP
+    targetPort: 53
+  - name: dns-tcp
+    port: 53
+    protocol: TCP
+    targetPort: 53
+  - name: metrics
+    port: 9153
+    protocol: TCP
+    targetPort: 9153
+EOF
+  fi
+
+  kubectl delete deploy coredns -n kube-system --wait=false || true
+  kubectl delete cm coredns -n kube-system --wait=false || true
+  kubectl delete sa coredns -n kube-system --wait=false || true
+
+  for i in $(seq 1 60); do
+    if kubectl get deploy coredns -n "$dns_ns" >/dev/null 2>&1 \
+      && kubectl get svc kube-dns -n "$dns_ns" >/dev/null 2>&1; then
+      echo "CoreDNS relocated to namespace ${dns_ns} (ClusterIP ${cluster_ip})"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "WARNING: CoreDNS relocate may be incomplete — check namespace ${dns_ns}"
+  return 0
 }
 
 pull_images() {
@@ -318,6 +454,7 @@ bootstrap_primary() {
   fi
 
   install_cni
+  relocate_coredns
 
   local token cert_key hash
   token="${KUBEOPS_BOOTSTRAP_TOKEN:-}"
