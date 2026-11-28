@@ -5,10 +5,11 @@
   <ip address='192.168.200.1' netmask='255.255.255.0'>
     <dhcp>
       <range start='192.168.200.150' end='192.168.200.200'/>
-      <host mac='52:54:00:c1:01:01' name='control01.kubeops.com' ip='192.168.200.100'/>
-      <host mac='52:54:00:c1:01:02' name='control02.kubeops.com' ip='192.168.200.110'/>
-      <host mac='52:54:00:c1:01:03' name='control03.kubeops.com' ip='192.168.200.120'/>
-      <host mac='52:54:00:c1:01:04' name='worker01.kubeops.com' ip='192.168.200.130'/>
+      <host mac='52:54:00:c1:01:01' name='c01.kubeops.com' ip='192.168.200.100'/>
+      <host mac='52:54:00:c1:01:02' name='c02.kubeops.com' ip='192.168.200.101'/>
+      <host mac='52:54:00:c1:01:03' name='c03.kubeops.com' ip='192.168.200.102'/>
+      <host mac='52:54:00:c1:01:10' name='w01.kubeops.com' ip='192.168.200.110'/>
+      <host mac='52:54:00:c1:01:11' name='w02.kubeops.com' ip='192.168.200.111'/>
     </dhcp>
   </ip>
 </network>

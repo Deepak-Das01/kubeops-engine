@@ -1,6 +1,6 @@
 # KubeOps Engine
 
-**Product version:** **1.2.2** (stable)  
+**Product version:** **1.2.3** (stable)  
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
@@ -65,7 +65,7 @@ kubeops-engine/
 ├── install-installer.sh           # One-shot host installer bootstrap (venv + systemd)
 ├── k8snet.xml                     # Libvirt NAT network definition
 ├── installer/                     # Product core: GUI + CLI + API + scripts embedded in Ignition
-│   ├── pyproject.toml             # Package kubeops-installer 1.2.2
+│   ├── pyproject.toml             # Package kubeops-installer 1.2.3
 │   │                              #   entrypoints: kubeops-ignition · kubeops-install
 │   ├── requirements.txt
 │   ├── static/                    # Web UI
@@ -106,7 +106,7 @@ kubeops-engine/
 
 | Item | Detail |
 |------|--------|
-| Package | `kubeops-installer` **1.2.2** |
+| Package | `kubeops-installer` **1.2.3** |
 | Preferred start | **systemd** `kubeops-installer.service` via `kubeops-install` / `install-installer.sh` |
 | Manual start | `python -m kubeops_installer` or `kubeops-ignition serve` |
 | Bind / port | `KUBEOPS_BIND` (default `0.0.0.0`) · `KUBEOPS_PORT` (default **8787**) |
@@ -151,7 +151,7 @@ Controls the **host** installer systemd service (not guest nodes).
 | `kubeops-install stop` | yes | `systemctl stop kubeops-installer` |
 | `kubeops-install status` | no | Unit state, PID, bind, HTTP `/api/health`, artifacts, progress |
 | `kubeops-install restart` | root | Reinstall package into venv, refresh unit, restart — aligns running API with on-disk configs |
-| `kubeops-install version` | no | Print package version (`1.2.2`) |
+| `kubeops-install version` | no | Print package version (`1.2.3`) |
 
 **One-shot bootstrap (recommended from a clean checkout):**
 
@@ -836,8 +836,8 @@ Guest `cluster.env` keys include:
 | Butane document | variant `fcos` · version `1.5.0` |
 | Pause image | `registry.k8s.io/pause:3.10` |
 | Python | ≥ 3.10 |
-| Installer package | **1.2.2** (stable) |
-| FastAPI app | **1.2.2** |
+| Installer package | **1.2.3** (stable) |
+| FastAPI app | **1.2.3** |
 
 ---
 
@@ -882,6 +882,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/cluster/pro
 - **Hypervisor-only host:** `00-host-cleanup.sh` removes host kubelet/containerd so Kubernetes runs only in guests.  
 - **AppArmor / Ignition:** For fw_cfg Ignition injection, QEMU may need `security_driver = "none"` in `/etc/libvirt/qemu.conf`. The ISO path uses HTTP Ignition URLs instead.  
 - **HAProxy VIP:** Build with §6 / `scripts/04-setup-haproxy-vip.sh` **before** multi-CP joins; secondaries join the VIP, not a node IP. VIP unit waits for `virbr-k8s`; HAProxy starts after VIP (bind failure if VIP missing).  
+- **Console from laptop:** VIP does **not** front `:30443`/`:32056`. Use host DNAT + `ClusterOIDC.spec.issuerURL` + `kube-system/kubeops-extra-public-ips` (see §15 laptop console). Insert FORWARD accepts **before** libvirt `LIBVIRT_FWI` REJECT.  
 - **Installer must stay up** until all nodes have joined — use `kubeops-install` / systemd (`Restart=always`), not a manual nohup session.  
 - **Progress telemetry** is systemd-only on CPs (no busybox static pod / Docker Hub pull for telemetry).  
 - **Flexvolume:** kube-controller-manager path remapped for FCOS immutability.  
@@ -925,12 +926,28 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 
 ## 15. License / project status
 
-Stable release **1.2.2** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation** (`kubeops-ignition iso build`, auto disk pick), HAProxy VIP helpers, and **systemd-only** CP progress on the installer dashboard. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+Stable release **1.2.3** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation** (`kubeops-ignition iso build`, auto disk pick), HAProxy VIP helpers, and **systemd-only** CP progress on the installer dashboard. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
 
-### 1.2.2 highlights
+### 1.2.3 highlights
 
 - **CNI race guard** — drop CRI-O default `cni0`/`10.85.0.0/16` (`100-crio-bridge`) before Flannel/Calico; durable `crio.service.d/20-no-default-cni0.conf`
 - **Platform on all CPs** — every control-plane preloads kubeops-platform images; primary deploys only after all expected CPs are Ready
 - **Untaint toggle** — optional Cluster UI / `--untaint-control-planes` to remove CP `NoSchedule` for workloads
 - **Monitor Host telemetry** — secondaries no longer stuck at `platform 90%` waiting for the primary-only install marker
+- **Platform systemd retry** — drop `Requires=kubeops-bootstrap` (dependency-fail killed platform forever); `kubeops-platform.path` + bootstrap `systemctl start` after `/var/lib/k8s-bootstrapped`
 - **`kubeops-install restart`** — reinstall package into venv, refresh unit, restart (aligns running API with on-disk configs)
+
+### Laptop console access (lab)
+
+API VIP (`192.168.200.5:6443`) stays on the libvirt bridge. Console `:30443` and Dex `:32056` are NodePorts — from a LAN laptop, DNAT the hypervisor LAN IP (example `192.168.222.142`) to a Ready node and point OIDC at that front:
+
+```bash
+# Host: persist DNAT (see /etc/kubeops/console-portforward.sh + kubeops-console-portforward.service)
+# Cluster: tell operators about the LAN front
+kubectl -n kube-system create configmap kubeops-extra-public-ips \
+  --from-literal=ips=192.168.222.142 --dry-run=client -o yaml | kubectl apply -f -
+kubectl patch clusteroidc cluster --type=merge \
+  -p '{"spec":{"issuerURL":"http://192.168.222.142:32056/dex"}}'
+```
+
+Browser: `https://<hypervisor-lan-ip>:30443/` → Dex → `kubeadmin` (private window if cookies conflict).

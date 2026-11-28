@@ -1,7 +1,7 @@
 <article class="docs">
   <header class="docs-hero">
     <h1>KubeOps Engine — Product Documentation</h1>
-    <p class="docs-meta">Version <strong>1.2.2</strong> (stable) · Enterprise operations reference · Ignition + ISO Creation · systemd installer · systemd-only CP telemetry</p>
+    <p class="docs-meta">Version <strong>1.2.3</strong> (stable) · Enterprise operations reference · Ignition + ISO Creation · systemd installer · systemd-only CP telemetry</p>
   </header>
 
   <nav class="docs-toc" aria-label="Documentation contents">
@@ -48,7 +48,7 @@
         <tr><td>Default Kubernetes</td><td>v1.31.4 (configurable)</td></tr>
         <tr><td>Install method</td><td>(A) live ISO + <code>coreos.inst.ignition_url</code> · (B) customized ISO with embedded Ignition + <strong>auto disk pick</strong></td></tr>
         <tr><td>HA</td><td>Shared control-plane endpoint (host HAProxy VIP) + join-info API</td></tr>
-        <tr><td>Installer package</td><td><code>kubeops-installer</code> 1.2.2</td></tr>
+        <tr><td>Installer package</td><td><code>kubeops-installer</code> 1.2.3</td></tr>
       </tbody>
     </table>
     <h3>Design goals</h3>
@@ -159,7 +159,7 @@ kubeops-install status</pre>
         <tr><td><code>kubeops-install stop</code></td><td>yes</td><td><code>systemctl stop kubeops-installer</code></td></tr>
         <tr><td><code>kubeops-install restart</code></td><td>yes</td><td>Reinstall package into venv, refresh unit, restart — aligns running API with on-disk configs</td></tr>
         <tr><td><code>kubeops-install status</code></td><td>no</td><td>Unit, PID, bind, HTTP health, artifacts, progress counts</td></tr>
-        <tr><td><code>kubeops-install version</code></td><td>no</td><td>Prints <code>kubeops-install 1.2.2</code></td></tr>
+        <tr><td><code>kubeops-install version</code></td><td>no</td><td>Prints <code>kubeops-install 1.2.3</code></td></tr>
       </tbody>
     </table>
     <p>Env file: <code>/etc/kubeops/installer.env</code> (<code>chmod 600</code>) — <code>KUBEOPS_PORT</code>, <code>KUBEOPS_BIND</code>, <code>KUBEOPS_API_TOKEN</code>, <code>KUBEOPS_REQUIRE_AUTH</code>.</p>
@@ -431,7 +431,7 @@ failed (sticky until cleared / recovery)</pre>
       </tbody>
     </table>
     <p>Conditions reported: <code>kubelet</code>, <code>apiserver</code>, <code>etcd</code>, <code>cni_pods</code>, <code>node_ready</code>, <code>platform</code>. Probe uses node advertise IP (not VIP) so telemetry survives VIP/HAProxy outages.</p>
-    <p><strong>Platform phase:</strong> primary holds at <code>platform</code> until <code>/var/lib/kubeops-platform-installed</code>. Secondaries only preload (<code>/var/lib/kubeops-platform-images-loaded</code>) and report <code>ready 100%</code> when the node is Ready — they do not wait for the primary install marker (fixes Monitor stuck at <code>platform 90%</code> / <code>platform:off</code> on secondary CPs).</p>
+    <p><strong>Platform phase:</strong> primary holds at <code>platform</code> until <code>/var/lib/kubeops-platform-installed</code>. Secondaries only preload (<code>/var/lib/kubeops-platform-images-loaded</code>) and report <code>ready 100%</code> when the node is Ready — they do not wait for the primary install marker (fixes Monitor stuck at <code>platform 90%</code> / <code>platform:off</code> on secondary CPs). <code>kubeops-platform.service</code> must <em>not</em> <code>Requires=kubeops-bootstrap</code> (a bootstrap restart would cancel platform forever); Ignition ships <code>kubeops-platform.path</code> on <code>/var/lib/k8s-bootstrapped</code> and bootstrap starts the unit after writing the marker.</p>
   </section>
 
   <section id="doc-namespaces">
@@ -470,7 +470,7 @@ failed (sticky until cleared / recovery)</pre>
     <table>
       <thead><tr><th>Component</th><th>Version</th></tr></thead>
       <tbody>
-        <tr><td>KubeOps Engine / installer</td><td>1.2.2 stable</td></tr>
+        <tr><td>KubeOps Engine / installer</td><td>1.2.3 stable</td></tr>
         <tr><td>Kubernetes (default)</td><td>v1.31.4</td></tr>
         <tr><td>CNI plugins</td><td>v1.6.0</td></tr>
         <tr><td>crictl</td><td>v1.31.1</td></tr>
@@ -612,6 +612,6 @@ kubectl get pods -A
 curl -sk https://192.168.200.5:6443/readyz
 TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/cluster/progress | jq</pre>
-    <p class="docs-end">End of KubeOps Engine 1.2.2 product documentation. For narrative README and architecture audit, see the repository <code>README.md</code> and <code>docs/</code> folder on the host.</p>
+    <p class="docs-end">End of KubeOps Engine 1.2.3 product documentation. For narrative README and architecture audit, see the repository <code>README.md</code> and <code>docs/</code> folder on the host.</p>
   </section>
 </article>

@@ -286,8 +286,20 @@ def render_butane(
         source: data:text/plain;base64,{platform_b64}
 """
         # Secondaries stop after image preload (no install marker).
-        # Primary also requires !/var/lib/kubeops-platform-installed.
+        # Do NOT Requires=kubeops-bootstrap: if bootstrap fails/restarts, Requires
+        # cancels platform permanently (dependency failed) and never retries.
+        # Trigger via path unit + explicit start from bootstrap after the marker.
         platform_unit = """
+    - name: kubeops-platform.path
+      enabled: true
+      contents: |
+        [Unit]
+        Description=Start kubeops-platform when bootstrap marker appears
+        [Path]
+        PathExists=/var/lib/k8s-bootstrapped
+        Unit=kubeops-platform.service
+        [Install]
+        WantedBy=multi-user.target
     - name: kubeops-platform.service
       enabled: true
       contents: |
@@ -295,7 +307,6 @@ def render_butane(
         Description=KubeOps Platform (preload images; primary deploys after all CPs Ready)
         After=network-online.target kubeops-bootstrap.service
         Wants=network-online.target
-        Requires=kubeops-bootstrap.service
         ConditionPathExists=/etc/kubeops/install-platform
         ConditionPathExists=/var/lib/k8s-bootstrapped
         [Service]

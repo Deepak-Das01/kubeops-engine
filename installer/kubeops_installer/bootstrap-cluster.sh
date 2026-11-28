@@ -662,6 +662,9 @@ if [ "${KUBEOPS_ROLE:-}" = "control-plane" ]; then
   if [ "${KUBEOPS_INSTALL_PLATFORM:-0}" = "1" ] || [ -f /etc/kubeops/install-platform ]; then
     # Hold under 100% so Monitor Host shows platform install as the final stretch
     kubeops_progress platform 88 "bootstrap complete — starting kubeops-platform"
+    # Explicit start: path/WantedBy alone can miss if an earlier Requires=
+    # dependency-failure cancelled the job before the marker existed.
+    systemctl start kubeops-platform.service --no-block 2>/dev/null || true
   else
     kubeops_progress ready 95 "bootstrap complete — waiting for Node Ready"
   fi
