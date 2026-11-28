@@ -124,6 +124,18 @@ a {
   transition: color 0.15s ease, background 0.15s ease;
 }
 
+.page {
+  display: none;
+  gap: 1.25rem;
+  padding-top: 0.5rem;
+  padding-bottom: 2rem;
+  animation: rise 0.55s ease-out both;
+}
+
+.page.active {
+  display: grid;
+}
+
 .page[hidden] {
   display: none !important;
 }
@@ -273,9 +285,8 @@ a {
 .wizard {
   display: none;
   gap: 1.25rem;
-  padding-top: 0.5rem;
-  padding-bottom: 2rem;
-  animation: rise 0.55s ease-out both;
+  padding: 0;
+  animation: none;
 }
 
 .wizard.active {
@@ -396,6 +407,33 @@ textarea:focus {
   padding: 0.85rem 0 0.15rem;
   border-top: 1px solid var(--line);
   margin-top: 0.25rem;
+}
+
+.platform-version-field {
+  display: grid;
+  gap: 0.35rem;
+  max-width: 22rem;
+  margin-top: 0.25rem;
+}
+
+.platform-version-field[hidden] {
+  display: none;
+}
+
+.platform-version-field label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  color: var(--mist);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.platform-version-field select {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.95rem;
+  color: var(--foam);
 }
 
 .toggle-label {
@@ -550,12 +588,19 @@ textarea:focus {
   }
 }
 
-.panel:nth-child(2) {
+.page > .panel:nth-child(2),
+.wizard > .panel:nth-child(2) {
   animation-delay: 0.06s;
 }
 
-.panel:nth-child(3) {
+.page > .panel:nth-child(3),
+.wizard > .panel:nth-child(3) {
   animation-delay: 0.12s;
+}
+
+.page > .panel:nth-child(4),
+.wizard > .panel:nth-child(4) {
+  animation-delay: 0.18s;
 }
 
 .progress-empty {
@@ -820,4 +865,440 @@ textarea:focus {
   padding-top: 1rem;
   border-top: 1px solid var(--line);
   font-size: 0.88rem;
+}
+
+/* —— KVM Deployer —— */
+.kvm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--mist);
+}
+
+.kvm-badge.ok {
+  color: var(--ok);
+  border-color: rgba(93, 222, 154, 0.45);
+  background: rgba(93, 222, 154, 0.08);
+}
+
+.kvm-badge.bad {
+  color: var(--danger);
+  border-color: rgba(255, 107, 107, 0.45);
+  background: rgba(255, 107, 107, 0.08);
+}
+
+.kvm-host-details {
+  margin-top: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.kvm-host-details > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.75rem;
+  padding: 0.7rem 0.9rem;
+  color: var(--foam);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.kvm-host-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.kvm-host-details > summary::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 2px solid var(--mist);
+  border-bottom: 2px solid var(--mist);
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+  flex: 0 0 auto;
+}
+
+.kvm-host-details[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.kvm-host-details-count {
+  color: var(--mist);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.kvm-host-details-body {
+  padding: 0 0.9rem 0.9rem;
+  border-top: 1px solid var(--line);
+}
+
+.kvm-host-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 1.1rem;
+  margin: 0.75rem 0 0.5rem;
+  color: var(--mist);
+  font-size: 0.88rem;
+}
+
+.kvm-host-meta strong {
+  color: var(--foam);
+  font-weight: 600;
+}
+
+.kvm-checks {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.55rem;
+}
+
+.kvm-check {
+  display: grid;
+  grid-template-columns: 1.1rem 9rem 1fr;
+  gap: 0.55rem;
+  align-items: start;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 0.86rem;
+}
+
+.kvm-check .mark {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.kvm-check.ok .mark {
+  color: var(--ok);
+}
+
+.kvm-check.bad .mark {
+  color: var(--danger);
+}
+
+.kvm-check .name {
+  font-family: var(--font-mono);
+  color: var(--foam);
+}
+
+.kvm-check .detail {
+  color: var(--mist);
+}
+
+.kvm-totals {
+  margin: 0.75rem 0;
+  color: var(--mist);
+  font-size: 0.9rem;
+}
+
+.kvm-vms {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.kvm-vm-row {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.kvm-vm-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  align-items: baseline;
+}
+
+.kvm-vm-head .host {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+}
+
+.kvm-vm-head .meta {
+  color: var(--mist);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+.kvm-steppers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+@media (max-width: 860px) {
+  .kvm-steppers {
+    grid-template-columns: 1fr;
+  }
+  .kvm-check {
+    grid-template-columns: 1.1rem 1fr;
+  }
+  .kvm-check .detail {
+    grid-column: 2;
+  }
+}
+
+.kvm-step {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.kvm-step span.label {
+  font-size: 0.78rem;
+  color: var(--mist);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.kvm-step-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.kvm-step-controls .val {
+  min-width: 4.5rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+}
+
+.btn-step {
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0;
+  justify-content: center;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+
+.kvm-power-actions {
+  margin: 0 0 0.85rem;
+}
+
+.kvm-btn-danger {
+  color: var(--danger);
+  border-color: rgba(255, 107, 107, 0.45);
+}
+
+.kvm-btn-danger:hover {
+  border-color: var(--danger);
+  background: rgba(255, 107, 107, 0.1);
+}
+
+.kvm-deploy-list {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.kvm-deploy-row {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.kvm-deploy-row .top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+}
+
+.kvm-deploy-row .phase {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+
+.kvm-deploy-row .detail {
+  color: var(--mist);
+  font-size: 0.86rem;
+}
+
+.kvm-monitor-cta {
+  margin-top: 1rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid rgba(210, 242, 107, 0.35);
+  border-radius: var(--radius);
+  background: rgba(210, 242, 107, 0.08);
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+}
+
+.kvm-monitor-cta p {
+  margin: 0;
+  color: var(--foam);
+}
+
+.kubeconfig-cta {
+  margin-top: 1.15rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid rgba(93, 222, 154, 0.35);
+  border-radius: var(--radius);
+  background: rgba(93, 222, 154, 0.08);
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+}
+
+.kubeconfig-cta[hidden] {
+  display: none;
+}
+
+.kubeconfig-cta p {
+  margin: 0;
+  color: var(--foam);
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+
+.kubeconfig-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.kubeconfig-save-status {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--ok);
+}
+
+.kubeconfig-save-status.err {
+  color: var(--danger);
+}
+
+.kubeconfig-save-status[hidden] {
+  display: none;
+}
+
+/* —— Lab network (inside KVM Deployer) —— */
+.lab-net-table-wrap {
+  margin: 1rem 0 0.75rem;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.lab-net-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
+.lab-net-table th,
+.lab-net-table td {
+  padding: 0.55rem 0.65rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+  overflow: hidden;
+}
+
+.lab-net-table th {
+  color: var(--mist);
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.lab-net-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* MAC | Hostname | Role | IP | HAProxy CP */
+.lab-net-table th:nth-child(1),
+.lab-net-table td:nth-child(1) {
+  width: 11.5rem;
+}
+
+.lab-net-table th:nth-child(2),
+.lab-net-table td:nth-child(2) {
+  width: auto;
+}
+
+.lab-net-table th:nth-child(3),
+.lab-net-table td:nth-child(3) {
+  width: 9.5rem;
+}
+
+.lab-net-table th:nth-child(4),
+.lab-net-table td:nth-child(4) {
+  width: 9.5rem;
+}
+
+.lab-net-table th:nth-child(5),
+.lab-net-table td:nth-child(5) {
+  width: 6.5rem;
+  text-align: center;
+}
+
+.lab-net-table .mac {
+  font-family: var(--font-mono);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.lab-net-table input[type="text"],
+.lab-net-table select {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0.4rem 0.5rem;
+  font-size: 0.86rem;
+}
+
+.lab-net-table input.mac-ro {
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.lab-net-table td:nth-child(4) input {
+  font-family: var(--font-mono);
+}
+
+.lab-net-table tr.lab-net-empty td {
+  color: var(--mist);
+  font-size: 0.9rem;
+  padding: 0.9rem 0.75rem;
+  text-align: left;
+}
+
+.lab-net-table .cp-check {
+  text-align: center;
+}
+
+.lab-net-table .cp-check input[type="checkbox"] {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0 auto;
+  display: inline-block;
+  vertical-align: middle;
 }

@@ -1,6 +1,6 @@
 # KubeOps Engine
 
-**Product version:** **1.2.3** (stable)  
+**Product version:** **1.2.7** (stable)  
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
@@ -65,7 +65,7 @@ kubeops-engine/
 ├── install-installer.sh           # One-shot host installer bootstrap (venv + systemd)
 ├── k8snet.xml                     # Libvirt NAT network definition
 ├── installer/                     # Product core: GUI + CLI + API + scripts embedded in Ignition
-│   ├── pyproject.toml             # Package kubeops-installer 1.2.3
+│   ├── pyproject.toml             # Package kubeops-installer 1.2.7
 │   │                              #   entrypoints: kubeops-ignition · kubeops-install
 │   ├── requirements.txt
 │   ├── static/                    # Web UI
@@ -77,6 +77,10 @@ kubeops-engine/
 │       ├── mirror.py              # Prefetch kube/CNI artifacts + SHA-256
 │       ├── security.py            # API Bearer / ?token=
 │       ├── progress.py            # CP progress store
+│       ├── platform_bundle.py     # Package kubeops-platform operators by version
+│       ├── kubeconfig_fetch.py    # Download / save admin kubeconfig from primary
+│       ├── lab_network.py         # Lab network MAC pool + k8snet/HAProxy apply
+│       ├── kvm_deploy.py          # Host check + VM deploy / stop / start / destroy
 │       ├── app.py                 # FastAPI GUI + APIs
 │       ├── cli.py                 # kubeops-ignition CLI
 │       ├── iso_builder.py         # coreos-installer iso customize wrapper
@@ -84,6 +88,7 @@ kubeops-engine/
 │       ├── service_ctl.py         # kubeops-install CLI (install/start/stop/status/version)
 │       ├── prepare-k8s-node.sh
 │       ├── bootstrap-cluster.sh
+│       ├── install-kubeops-platform.sh
 │       ├── report-progress.sh
 │       └── kubeops-telemetry-agent.sh   # systemd CP progress agent
 ├── bin/                           # Copies of prepare/bootstrap for host/legacy use
@@ -106,14 +111,14 @@ kubeops-engine/
 
 | Item | Detail |
 |------|--------|
-| Package | `kubeops-installer` **1.2.3** |
+| Package | `kubeops-installer` **1.2.7** |
 | Preferred start | **systemd** `kubeops-installer.service` via `kubeops-install` / `install-installer.sh` |
 | Manual start | `python -m kubeops_installer` or `kubeops-ignition serve` |
 | Bind / port | `KUBEOPS_BIND` (default `0.0.0.0`) · `KUBEOPS_PORT` (default **8787**) |
 | Host env file | `/etc/kubeops/installer.env` (`0600`) — port, bind, `KUBEOPS_API_TOKEN` |
 | Restart policy | `Restart=always` · `RestartSec=3` |
 | Auth | Fail-closed Bearer / `?token=` on join-info, artifacts, `/ign`, downloads, progress |
-| UI | Brand: **KubeOps Engine** — Ignition configs · **ISO Creation** · Monitor Host · Documentation |
+| UI | Brand: **KubeOps Engine** — Ignition configs · **ISO Creation** · **KVM Deployer** · Monitor Host · Documentation |
 | Stack | FastAPI · Uvicorn · Pydantic v2 · Butane on PATH |
 
 **HTTP surface**
@@ -131,8 +136,15 @@ kubeops-engine/
 | `GET` | `/api/iso/download/{run}/{host}.iso` | **yes** | Download an Ignition-embedded ISO |
 | `GET` | `/ign/{hostname}.ign` | **yes** (`?token=` for ISO) | Serve Ignition (marks `ignition_fetched`) |
 | `GET`/`PUT`/`DELETE` | `/api/cluster/join-info` | **yes** | Publish / poll / clear join credentials |
-| `GET`/`DELETE` | `/api/cluster/progress` | **yes** | CP progress dashboard store |
+| `GET`/`DELETE` | `/api/cluster/progress` | **yes** | CP progress dashboard store (`kubeconfig_available`) |
+| `GET` | `/api/cluster/kubeconfig` | **yes** | Download admin kubeconfig (all CP `node_ready`) |
+| `POST` | `/api/cluster/kubeconfig/save-host` | **yes** | Write `/root/<cluster-name>-config` on installer host |
 | `PUT`/`POST` | `/api/cluster/nodes/{hostname}/progress` | **yes** | Node progress heartbeat |
+| `GET` | `/api/platform/versions` | no | List kubeops-platform versions (`latest` first) |
+| `GET`/`POST` | `/api/lab-network` · `/api/lab-network/apply` | **yes** | Lab DHCP/HAProxy editor |
+| `GET` | `/api/kvm/host-check` · `/api/kvm/plans` · `/api/kvm/status` | **yes** | KVM eligibility, ISO plans, deploy status |
+| `POST` | `/api/kvm/deploy` | **yes** | Deploy customized-ISO VMs |
+| `POST` | `/api/kvm/manage` | **yes** | `stop` / `start` / `destroy` all cluster VMs |
 | `POST` | `/api/artifacts/ensure` | **yes** | Prefetch host artifact mirror |
 | `GET` | `/artifacts/*` | **yes** | Checksummed kube/CNI mirror |
 
@@ -151,7 +163,7 @@ Controls the **host** installer systemd service (not guest nodes).
 | `kubeops-install stop` | yes | `systemctl stop kubeops-installer` |
 | `kubeops-install status` | no | Unit state, PID, bind, HTTP `/api/health`, artifacts, progress |
 | `kubeops-install restart` | root | Reinstall package into venv, refresh unit, restart — aligns running API with on-disk configs |
-| `kubeops-install version` | no | Print package version (`1.2.3`) |
+| `kubeops-install version` | no | Print package version (`1.2.7`) |
 
 **One-shot bootstrap (recommended from a clean checkout):**
 
@@ -836,8 +848,8 @@ Guest `cluster.env` keys include:
 | Butane document | variant `fcos` · version `1.5.0` |
 | Pause image | `registry.k8s.io/pause:3.10` |
 | Python | ≥ 3.10 |
-| Installer package | **1.2.3** (stable) |
-| FastAPI app | **1.2.3** |
+| Installer package | **1.2.7** (stable) |
+| FastAPI app | **1.2.7** |
 
 ---
 
@@ -883,6 +895,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/cluster/pro
 - **AppArmor / Ignition:** For fw_cfg Ignition injection, QEMU may need `security_driver = "none"` in `/etc/libvirt/qemu.conf`. The ISO path uses HTTP Ignition URLs instead.  
 - **HAProxy VIP:** Build with §6 / `scripts/04-setup-haproxy-vip.sh` **before** multi-CP joins; secondaries join the VIP, not a node IP. VIP unit waits for `virbr-k8s`; HAProxy starts after VIP (bind failure if VIP missing).  
 - **Console from laptop:** VIP does **not** front `:30443`/`:32056`. Use host DNAT + `ClusterOIDC.spec.issuerURL` + `kube-system/kubeops-extra-public-ips` (see §15 laptop console). Insert FORWARD accepts **before** libvirt `LIBVIRT_FWI` REJECT.  
+- **Lab IP / node changes:** Prefer **Generate Ignition** (syncs Lab network + applies DHCP/HAProxy). Or edit Lab network IPs (MACs stay fixed) → **Apply network** → Generate → Build ISOs → Deploy (same MACs). Use Deploy status **Stop** / **Start** / **Destroy** for VM lifecycle.  
 - **Installer must stay up** until all nodes have joined — use `kubeops-install` / systemd (`Restart=always`), not a manual nohup session.  
 - **Progress telemetry** is systemd-only on CPs (no busybox static pod / Docker Hub pull for telemetry).  
 - **Flexvolume:** kube-controller-manager path remapped for FCOS immutability.  
@@ -917,7 +930,7 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 | Layer | Requirement |
 |-------|-------------|
 | Host OS | Ubuntu (scripts use `apt`); KVM/libvirt capable |
-| Host packages | qemu-kvm, libvirt, virtinst, curl, jq, python3 ≥ 3.10, butane |
+| Host packages | qemu-kvm, libvirt, virtinst, curl, jq, python3 ≥ 3.10, butane; **Go** (≥1.22) when Install KubeOps Platform is on |
 | Guests | Fedora CoreOS (live ISO install) |
 | Network | L3 reachability from VMs to installer host and VIP |
 | Multi-CP HA | HAProxy (or similar) on `control_plane_endpoint` — see §6 |
@@ -926,16 +939,21 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 
 ## 15. License / project status
 
-Stable release **1.2.3** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation** (`kubeops-ignition iso build`, auto disk pick), HAProxy VIP helpers, and **systemd-only** CP progress on the installer dashboard. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+Stable release **1.2.7** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation**, **KVM Deployer** (lab network + VM lifecycle), **platform version pick**, Monitor Host **kubeconfig download/save**, HAProxy VIP helpers, and **systemd-only** CP progress. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
 
-### 1.2.3 highlights
+### 1.2.7 highlights
 
-- **CNI race guard** — drop CRI-O default `cni0`/`10.85.0.0/16` (`100-crio-bridge`) before Flannel/Calico; durable `crio.service.d/20-no-default-cni0.conf`
-- **Platform on all CPs** — every control-plane preloads kubeops-platform images; primary deploys only after all expected CPs are Ready
-- **Untaint toggle** — optional Cluster UI / `--untaint-control-planes` to remove CP `NoSchedule` for workloads
-- **Monitor Host telemetry** — secondaries no longer stuck at `platform 90%` waiting for the primary-only install marker
-- **Platform systemd retry** — drop `Requires=kubeops-bootstrap` (dependency-fail killed platform forever); `kubeops-platform.path` + bootstrap `systemctl start` after `/var/lib/k8s-bootstrapped`
-- **`kubeops-install restart`** — reinstall package into venv, refresh unit, restart (aligns running API with on-disk configs)
+- **Lab network ↔ Ignition** — Generate syncs node hostname/role/IP into Lab network (fixed MAC pool in background; UI shows only needed rows) and applies `k8snet` + HAProxy
+- **Platform version select** — Cluster form picks kubeops-platform version (default **latest**); `GET /api/platform/versions`, `--platform-version`, packages into `artifacts/kubeops-platform/`
+- **Monitor kubeconfig** — after all CP `node_ready:on`: **Download kubeconfig** + **Save to host** → `/root/<cluster-name>-config`
+- **KVM Deploy status power** — **Stop** / **Start** / **Destroy** all cluster VMs (`POST /api/kvm/manage`)
+- **Host check accordion** — eligibility badge always visible; detailed checks collapsed until expanded (auto-opens on failure)
+- **Installer Go env** — systemd unit PATH includes `/usr/local/go/bin`; `HOME`/`GOPATH`/`GOMODCACHE` set for platform operator builds
+- **KVM Deployer UI** — Lab network, host check, ISO-run VM sizing (+/−), deploy via libvirt, status → Monitor Host
+- **CNI race guard** — drop CRI-O default `cni0`/`10.85.0.0/16` before Flannel/Calico
+- **Platform on all CPs** — every CP preloads images; primary deploys after all expected CPs are Ready
+- **Untaint toggle** — optional remove CP `NoSchedule` for workloads
+- **`kubeops-install restart`** — reinstall package into venv, refresh unit, restart
 
 ### Laptop console access (lab)
 

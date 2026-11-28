@@ -77,8 +77,22 @@ class ClusterSpec(BaseModel):
     bootstrap_token_ttl: str = "24h"
     # After HA/SNO bootstrap, install kubeops-platform (console + operators) on primary CP
     install_kubeops_platform: bool = False
+    # Platform package version: None/"latest" → newest tag or working-tree VERSION
+    platform_version: str | None = None
     # Remove control-plane NoSchedule taint so workloads can schedule on CPs (CP-only labs)
     untaint_control_planes: bool = False
+
+    @field_validator("platform_version")
+    @classmethod
+    def valid_platform_version(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = str(v).strip().lower()
+        if not v or v in {"latest", "default", "current"}:
+            return None
+        if not re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?", v):
+            raise ValueError("platform_version must be 'latest' or X.Y.Z")
+        return v.lstrip("v")
 
     @field_validator("cluster_name")
     @classmethod

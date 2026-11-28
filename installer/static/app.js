@@ -22,7 +22,7 @@
     const root = document.getElementById("docsRoot");
     if (!root || docsLoaded) return;
     try {
-      const res = await fetch("/static/docs-content.html?v=2");
+      const res = await fetch("/static/docs-content.html?v=3");
       if (!res.ok) throw new Error("docs fetch failed");
       root.innerHTML = await res.text();
       docsLoaded = true;
@@ -48,6 +48,7 @@
     if (name === "monitor") refreshProgress();
     if (name === "docs") loadDocs();
     if (name === "iso") refreshIsoPage();
+    if (name === "kvm") refreshKvmPage();
   }
 
   document.querySelectorAll(".nav-item[data-page]").forEach((btn) => {
@@ -83,6 +84,8 @@
     }
     const isoTok = document.getElementById("isoApiToken");
     if (isoTok && isoTok.value.trim() !== value) isoTok.value = value;
+    const kvmTok = document.getElementById("kvmApiToken");
+    if (kvmTok && kvmTok.value.trim() !== value) kvmTok.value = value;
     return value;
   }
 
@@ -103,6 +106,81 @@
     return msg;
   }
 
+  const kubeconfigCta = document.getElementById("kubeconfigCta");
+  const kubeconfigDownloadBtn = document.getElementById("kubeconfigDownloadBtn");
+  const kubeconfigSaveHostBtn = document.getElementById("kubeconfigSaveHostBtn");
+  const kubeconfigSaveStatus = document.getElementById("kubeconfigSaveStatus");
+  const kubeconfigHostPathHint = document.getElementById("kubeconfigHostPathHint");
+
+  function allCpNodeReady(data) {
+    if (data && data.kubeconfig_available === true) return true;
+    const nodes = (data && data.nodes) || {};
+    const cps = Object.values(nodes).filter(
+      (n) => !n.role || n.role === "control-plane"
+    );
+    if (!cps.length) return false;
+    return cps.every((n) => {
+      const c = n.conditions || {};
+      return c.node_ready === true || c.node_ready === "true";
+    });
+  }
+
+  function updateKubeconfigCta(data) {
+    if (!kubeconfigCta || !kubeconfigDownloadBtn) return;
+    const ready = allCpNodeReady(data);
+    kubeconfigCta.hidden = !ready;
+    if (ready) {
+      const cname = (data && data.cluster_name) || "cluster";
+      const hostPath =
+        (data && data.kubeconfig_host_path) || `/root/${cname}-config`;
+      kubeconfigDownloadBtn.href = `/api/cluster/kubeconfig${authQuery()}`;
+      kubeconfigDownloadBtn.setAttribute("download", `${cname}-config`);
+      if (kubeconfigHostPathHint) kubeconfigHostPathHint.textContent = hostPath;
+    }
+  }
+
+  async function saveKubeconfigToHost() {
+    if (!kubeconfigSaveHostBtn) return;
+    kubeconfigSaveHostBtn.disabled = true;
+    if (kubeconfigSaveStatus) {
+      kubeconfigSaveStatus.hidden = false;
+      kubeconfigSaveStatus.classList.remove("err");
+      kubeconfigSaveStatus.textContent = "Saving to host…";
+    }
+    try {
+      const res = await fetch("/api/cluster/kubeconfig/save-host", {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || res.statusText || "save failed");
+      }
+      if (kubeconfigSaveStatus) {
+        kubeconfigSaveStatus.classList.remove("err");
+        kubeconfigSaveStatus.textContent = `Saved ${data.path} (${data.bytes || "?"} bytes)`;
+      }
+      if (kubeconfigHostPathHint && data.path) {
+        kubeconfigHostPathHint.textContent = data.path;
+      }
+    } catch (err) {
+      if (kubeconfigSaveStatus) {
+        kubeconfigSaveStatus.classList.add("err");
+        kubeconfigSaveStatus.textContent = String(
+          err && err.message ? err.message : err
+        );
+      }
+    } finally {
+      kubeconfigSaveHostBtn.disabled = false;
+    }
+  }
+
+  if (kubeconfigSaveHostBtn) {
+    kubeconfigSaveHostBtn.addEventListener("click", () => {
+      saveKubeconfigToHost();
+    });
+  }
+
   function renderProgress(data) {
     const nodes = (data && data.nodes) || {};
     const rows = Object.values(nodes).sort((a, b) =>
@@ -111,6 +189,7 @@
     if (!rows.length) {
       progressList.innerHTML = "";
       if (progressEmpty) progressEmpty.hidden = false;
+      updateKubeconfigCta(null);
       return;
     }
     if (progressEmpty) progressEmpty.hidden = true;
@@ -146,6 +225,7 @@
           </div>`;
       })
       .join("");
+    updateKubeconfigCta(data);
   }
 
   async function refreshProgress() {
@@ -245,9 +325,54 @@
 
   const platformToggle = document.getElementById("installPlatform");
   const platformState = document.getElementById("installPlatformState");
+  const platformVersionField = document.getElementById("platformVersionField");
+  const platformVersionEl = document.getElementById("platformVersion");
+  let platformVersionsLoaded = false;
+
+  async function loadPlatformVersions() {
+    if (!platformVersionEl || platformVersionsLoaded) return;
+    try {
+      const res = await fetch("/api/platform/versions");
+      const data = await res.json().catch(() => ({}));
+      const latest = data.latest || null;
+      const versions = Array.isArray(data.versions) ? data.versions : [];
+      const opts = [];
+      opts.push(
+        `<option value="latest">latest${latest ? " (" + latest + ")" : ""}</option>`
+      );
+      versions.forEach((v) => {
+        if (!v || v === latest) {
+          /* still list concrete versions; latest stays default */
+        }
+        opts.push(`<option value="${v}">${v}</option>`);
+      });
+      // Deduplicate while keeping latest first
+      const seen = new Set();
+      platformVersionEl.innerHTML = opts
+        .filter((html) => {
+          const m = html.match(/value="([^"]+)"/);
+          const key = m ? m[1] : html;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .join("");
+      platformVersionEl.value = "latest";
+      platformVersionsLoaded = true;
+    } catch (_) {
+      platformVersionEl.innerHTML = '<option value="latest">latest</option>';
+      platformVersionEl.value = "latest";
+    }
+  }
+
   function syncPlatformToggle() {
     if (!platformToggle || !platformState) return;
-    platformState.textContent = platformToggle.checked ? "On" : "Off";
+    const on = !!platformToggle.checked;
+    platformState.textContent = on ? "On" : "Off";
+    if (platformVersionField) {
+      platformVersionField.hidden = !on;
+      if (on) loadPlatformVersions();
+    }
   }
   if (platformToggle) {
     platformToggle.addEventListener("change", syncPlatformToggle);
@@ -303,6 +428,13 @@
     const installPlatform = !!document.getElementById("installPlatform").checked;
     const untaintControlPlanes = !!document.getElementById("untaintControlPlanes")
       .checked;
+    const platformVersionRaw = (
+      document.getElementById("platformVersion")?.value || "latest"
+    ).trim();
+    const platformVersion =
+      !installPlatform || !platformVersionRaw || platformVersionRaw === "latest"
+        ? null
+        : platformVersionRaw;
     const clusterName = (document.getElementById("clusterName").value || "").trim();
     if (!clusterName) {
       showStatus("Cluster name is required.", false);
@@ -321,6 +453,7 @@
       serve_port: servePort,
       auto_bootstrap: autoBootstrap,
       install_kubeops_platform: installPlatform,
+      platform_version: platformVersion,
       untaint_control_planes: untaintControlPlanes,
       control_plane_endpoint: document.getElementById("cpEndpoint").value.trim() || null,
       join_info_url: `http://${serveHost}:${servePort}/api/cluster/join-info`,
@@ -341,8 +474,14 @@
       if (data.api_token) {
         setApiToken(data.api_token);
       }
+      const lnMsg =
+        data.lab_network && data.lab_network.message
+          ? data.lab_network.message
+          : data.lab_network
+            ? "Lab network synced from Ignition nodes"
+            : "";
       showStatus(
-        `Generated ${data.id}\ncluster=${data.cluster_name || clusterName}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} platform=${data.install_kubeops_platform ? "on" : "off"} untaint=${data.untaint_control_planes ? "on" : "off"} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}\nauth=${data.auth_required ? "required" : "off"}\nzip=${data.zip || "-"}`,
+        `Generated ${data.id}\ncluster=${data.cluster_name || clusterName}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} platform=${data.install_kubeops_platform ? "on" : "off"}${data.install_kubeops_platform ? " @" + (data.platform_version || "latest") : ""} untaint=${data.untaint_control_planes ? "on" : "off"} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}\nauth=${data.auth_required ? "required" : "off"}\nzip=${data.zip || "-"}${lnMsg ? "\nLab network: " + lnMsg : ""}`,
         true
       );
       downloadLink.href = data.download_url;
@@ -366,6 +505,12 @@
         renderProgress(data.progress);
       }
       startProgressPolling();
+      if (data.lab_network && data.lab_network.hosts) {
+        renderLabNet(data.lab_network);
+        if (lnMsg) showLabNetStatus(lnMsg, data.lab_network.applied !== false);
+      } else if (data.lab_network) {
+        refreshLabNetwork();
+      }
       showPage("monitor");
     } catch (err) {
       showStatus(String(err.message || err), false);
@@ -549,6 +694,629 @@
       } catch (err) {
         showIsoStatus(authErrorHint(err), false);
       }
+    });
+  }
+
+  // —— KVM Deployer ——
+  const kvmRunEl = document.getElementById("kvmRun");
+  const kvmApiTokenEl = document.getElementById("kvmApiToken");
+  const kvmChecksEl = document.getElementById("kvmChecks");
+  const kvmHostMetaEl = document.getElementById("kvmHostMeta");
+  const kvmEligibleBadge = document.getElementById("kvmEligibleBadge");
+  const kvmVmsEl = document.getElementById("kvmVms");
+  const kvmTotalsEl = document.getElementById("kvmTotals");
+  const kvmStatusEl = document.getElementById("kvmStatus");
+  const kvmDeployListEl = document.getElementById("kvmDeployList");
+  const kvmMonitorCta = document.getElementById("kvmMonitorCta");
+  const kvmDeployBtn = document.getElementById("kvmDeployBtn");
+  let kvmPlans = [];
+  let kvmSelectedNodes = [];
+  let kvmHostEligible = false;
+  let kvmStatusTimer = null;
+
+  function showKvmStatus(msg, ok) {
+    if (!kvmStatusEl) return;
+    kvmStatusEl.textContent = msg || "";
+    kvmStatusEl.classList.toggle("show", !!msg);
+    kvmStatusEl.classList.toggle("ok", !!ok);
+    kvmStatusEl.classList.toggle("err", !ok && !!msg);
+  }
+
+  function syncKvmToken() {
+    if (kvmApiTokenEl && kvmApiTokenEl.value.trim()) {
+      setApiToken(kvmApiTokenEl.value);
+    }
+  }
+
+  function renderHostCheck(data) {
+    const host = (data && data.host) || {};
+    const detailsEl = document.getElementById("kvmHostDetails");
+    const countEl = document.getElementById("kvmHostCheckCount");
+    kvmLastHostDiskFree =
+      host.disk_free_gb != null ? Number(host.disk_free_gb) : null;
+    kvmHostEligible = !!(data && data.eligible);
+    if (kvmEligibleBadge) {
+      kvmEligibleBadge.textContent = kvmHostEligible
+        ? "Eligible for KVM cluster"
+        : "Not eligible";
+      kvmEligibleBadge.classList.toggle("ok", kvmHostEligible);
+      kvmEligibleBadge.classList.toggle("bad", !kvmHostEligible);
+    }
+    if (kvmHostMetaEl) {
+      kvmHostMetaEl.innerHTML = [
+        ["Host", host.hostname || "-"],
+        ["CPUs", host.cpus ?? "-"],
+        ["RAM", host.memory_available_mb != null ? `${host.memory_available_mb} MiB avail` : "-"],
+        ["Disk", host.disk_free_gb != null ? `${host.disk_free_gb} GiB free` : "-"],
+        ["Network", host.network || "k8snet"],
+      ]
+        .map(([k, v]) => `<span><strong>${k}</strong> ${v}</span>`)
+        .join("");
+    }
+    const checks = (data && data.checks) || [];
+    if (kvmChecksEl) {
+      kvmChecksEl.innerHTML = checks
+        .map((c) => {
+          const ok = !!c.ok;
+          return `<div class="kvm-check ${ok ? "ok" : "bad"}">
+            <span class="mark">${ok ? "✓" : "✗"}</span>
+            <span class="name">${c.name}</span>
+            <span class="detail">${c.detail || ""}${c.required === false ? " · optional" : ""}</span>
+          </div>`;
+        })
+        .join("");
+    }
+    const pass = checks.filter((c) => c.ok).length;
+    const fail = checks.length - pass;
+    if (countEl) {
+      countEl.textContent = checks.length
+        ? `(${pass}/${checks.length} pass${fail ? `, ${fail} fail` : ""})`
+        : "";
+    }
+    // Keep collapsed by default; auto-open only when not eligible so failures are obvious
+    if (detailsEl && !kvmHostEligible && fail > 0) {
+      detailsEl.open = true;
+    }
+    updateKvmDeployEnabled();
+  }
+
+  function planTotals(nodes) {
+    return {
+      vcpus: nodes.reduce((s, n) => s + (Number(n.vcpus) || 0), 0),
+      memory_mb: nodes.reduce((s, n) => s + (Number(n.memory_mb) || 0), 0),
+      disk_gb: nodes.reduce((s, n) => s + (Number(n.disk_gb) || 0), 0),
+      nodes: nodes.length,
+    };
+  }
+
+  function renderKvmTotals() {
+    const t = planTotals(kvmSelectedNodes);
+    if (kvmTotalsEl) {
+      if (!kvmSelectedNodes.length) {
+        kvmTotalsEl.textContent =
+          "No ISO run selected (build ISOs on the ISO Creation page first).";
+        return;
+      }
+      let msg = `Plan: ${t.nodes} VMs · ${t.vcpus} vCPUs · ${t.memory_mb} MiB RAM · ${t.disk_gb} GiB disk (qcow2 sparse)`;
+      if (kvmLastPlanFit && kvmLastPlanFit.disk_gb && kvmLastPlanFit.disk_gb.warning) {
+        msg += ` — ${kvmLastPlanFit.disk_gb.warning}`;
+      }
+      kvmTotalsEl.textContent = msg;
+    }
+  }
+
+  let kvmLastPlanFit = null;
+
+  async function refreshKvmPlanFit() {
+    const t = planTotals(kvmSelectedNodes);
+    if (!t.nodes || !apiToken()) {
+      kvmLastPlanFit = null;
+      return;
+    }
+    try {
+      // Re-use host-check with client-side sparse rules mirrored in totals text;
+      // server enforces on deploy. Soft client check via last host disk_free.
+      const diskFree = kvmLastHostDiskFree;
+      if (diskFree != null) {
+        const sparseNeed = Math.max(20, t.nodes * 5 + 10);
+        kvmLastPlanFit = {
+          disk_gb: {
+            need: t.disk_gb,
+            sparse_need: sparseNeed,
+            have_free: diskFree,
+            ok: diskFree >= sparseNeed,
+            warning:
+              diskFree < t.disk_gb && diskFree >= sparseNeed
+                ? `Free ${diskFree} GiB < virtual ${t.disk_gb} GiB (OK for sparse qcow2)`
+                : diskFree < sparseNeed
+                  ? `Need ~${sparseNeed} GiB free working space, have ${diskFree} GiB`
+                  : null,
+          },
+          ok: diskFree >= sparseNeed,
+        };
+      }
+    } catch (_) {
+      kvmLastPlanFit = null;
+    }
+    renderKvmTotals();
+  }
+
+  let kvmLastHostDiskFree = null;
+
+  function renderKvmVms() {
+    if (!kvmVmsEl) return;
+    if (!kvmSelectedNodes.length) {
+      kvmVmsEl.innerHTML = `<p class="hint">No customized ISOs in this run.</p>`;
+      updateKvmDeployEnabled();
+      return;
+    }
+    kvmVmsEl.innerHTML = kvmSelectedNodes
+      .map((n, idx) => {
+        return `<div class="kvm-vm-row" data-idx="${idx}">
+          <div class="kvm-vm-head">
+            <span class="host">${n.hostname}</span>
+            <span class="meta">${n.role} · VM ${n.vm_name} · ${n.ip || "dhcp"} · ${n.mac || "-"}</span>
+          </div>
+          <div class="kvm-steppers">
+            <div class="kvm-step">
+              <span class="label">vCPUs</span>
+              <div class="kvm-step-controls">
+                <button type="button" class="btn btn-ghost btn-step" data-field="vcpus" data-delta="-1" data-idx="${idx}">−</button>
+                <span class="val" data-val="vcpus">${n.vcpus}</span>
+                <button type="button" class="btn btn-ghost btn-step" data-field="vcpus" data-delta="1" data-idx="${idx}">+</button>
+              </div>
+            </div>
+            <div class="kvm-step">
+              <span class="label">Memory (MiB)</span>
+              <div class="kvm-step-controls">
+                <button type="button" class="btn btn-ghost btn-step" data-field="memory_mb" data-delta="-1024" data-idx="${idx}">−</button>
+                <span class="val" data-val="memory_mb">${n.memory_mb}</span>
+                <button type="button" class="btn btn-ghost btn-step" data-field="memory_mb" data-delta="1024" data-idx="${idx}">+</button>
+              </div>
+            </div>
+            <div class="kvm-step">
+              <span class="label">Disk (GiB)</span>
+              <div class="kvm-step-controls">
+                <button type="button" class="btn btn-ghost btn-step" data-field="disk_gb" data-delta="-5" data-idx="${idx}">−</button>
+                <span class="val" data-val="disk_gb">${n.disk_gb}</span>
+                <button type="button" class="btn btn-ghost btn-step" data-field="disk_gb" data-delta="5" data-idx="${idx}">+</button>
+              </div>
+            </div>
+          </div>
+        </div>`;
+      })
+      .join("");
+    kvmVmsEl.querySelectorAll(".btn-step").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.idx);
+        const field = btn.dataset.field;
+        const delta = Number(btn.dataset.delta);
+        const node = kvmSelectedNodes[idx];
+        if (!node) return;
+        let next = Number(node[field]) + delta;
+        if (field === "vcpus") next = Math.max(1, Math.min(64, next));
+        if (field === "memory_mb") next = Math.max(1024, Math.min(131072, next));
+        if (field === "disk_gb") next = Math.max(20, Math.min(500, next));
+        node[field] = next;
+        renderKvmVms();
+        refreshKvmPlanFit();
+        updateKvmDeployEnabled();
+      });
+    });
+    refreshKvmPlanFit();
+    updateKvmDeployEnabled();
+  }
+
+  function updateKvmDeployEnabled() {
+    if (!kvmDeployBtn) return;
+    kvmDeployBtn.disabled = !(
+      kvmHostEligible &&
+      kvmSelectedNodes.length &&
+      apiToken() &&
+      kvmRunEl &&
+      kvmRunEl.value
+    );
+  }
+
+  function selectKvmPlan(runId) {
+    const plan = kvmPlans.find((p) => p.id === runId);
+    kvmSelectedNodes = plan
+      ? (plan.nodes || []).map((n) => ({ ...n }))
+      : [];
+    renderKvmVms();
+  }
+
+  async function refreshKvmHost() {
+    syncKvmToken();
+    if (!apiToken()) {
+      showKvmStatus(authErrorHint(new Error("unauthorized")), false);
+      return;
+    }
+    try {
+      const res = await fetch("/api/kvm/host-check", { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(data));
+      renderHostCheck(data);
+      showKvmStatus("", true);
+      kvmStatusEl.classList.remove("show");
+    } catch (err) {
+      showKvmStatus(authErrorHint(err), false);
+      kvmHostEligible = false;
+      updateKvmDeployEnabled();
+    }
+  }
+
+  async function refreshKvmPlans() {
+    syncKvmToken();
+    if (!apiToken()) {
+      showKvmStatus(authErrorHint(new Error("unauthorized")), false);
+      return;
+    }
+    try {
+      const res = await fetch("/api/kvm/plans", { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(data));
+      kvmPlans = data.plans || [];
+      const prev = kvmRunEl ? kvmRunEl.value : "";
+      if (kvmRunEl) {
+        kvmRunEl.innerHTML = kvmPlans.length
+          ? kvmPlans
+              .map((p) => {
+                const n = (p.nodes || []).length;
+                const label = `${p.id}${p.cluster_name ? " · " + p.cluster_name : ""} · ${n} ISO(s)`;
+                return `<option value="${p.id}">${label}</option>`;
+              })
+              .join("")
+          : `<option value="">No runs with ISOs — use ISO Creation first</option>`;
+        if (prev && [...kvmRunEl.options].some((o) => o.value === prev)) {
+          kvmRunEl.value = prev;
+        }
+      }
+      selectKvmPlan(kvmRunEl ? kvmRunEl.value : "");
+    } catch (err) {
+      showKvmStatus(authErrorHint(err), false);
+    }
+  }
+
+  function renderKvmDeployStatus(state) {
+    const vms = Object.values((state && state.vms) || {}).sort((a, b) =>
+      String(a.hostname || a.vm_name).localeCompare(String(b.hostname || b.vm_name))
+    );
+    if (kvmDeployListEl) {
+      if (!vms.length) {
+        kvmDeployListEl.innerHTML = `<p class="hint">No deploy yet.</p>`;
+      } else {
+        kvmDeployListEl.innerHTML = vms
+          .map((v) => {
+            return `<div class="kvm-deploy-row">
+              <div class="top">
+                <strong>${v.hostname || v.vm_name}</strong>
+                <span class="phase">${v.phase || "-"} · libvirt ${v.libvirt_state || "-"}</span>
+              </div>
+              <div class="detail">${v.detail || ""}</div>
+            </div>`;
+          })
+          .join("");
+      }
+    }
+    const goto = !!(state && state.goto_monitor);
+    if (kvmMonitorCta) kvmMonitorCta.hidden = !goto;
+    if (state && state.phase && state.phase !== "idle") {
+      showKvmStatus(
+        `${state.phase}: ${state.detail || ""}`,
+        state.phase !== "failed"
+      );
+    }
+  }
+
+  async function refreshKvmDeployStatus() {
+    if (!apiToken()) return;
+    try {
+      const res = await fetch("/api/kvm/status", { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(data));
+      renderKvmDeployStatus(data);
+      if (data.phase === "deploying" || data.phase === "deployed") {
+        startKvmStatusPolling();
+      }
+    } catch (_) {
+      /* ignore while idle */
+    }
+  }
+
+  async function kvmManageVms(action) {
+    syncKvmToken();
+    if (!apiToken()) {
+      showKvmStatus(authErrorHint(new Error("unauthorized")), false);
+      return;
+    }
+    if (action === "destroy") {
+      const ok = window.confirm(
+        "Destroy ALL cluster VMs and delete their disks? This cannot be undone."
+      );
+      if (!ok) return;
+    }
+    const btns = ["kvmStopBtn", "kvmStartBtn", "kvmDestroyBtn"]
+      .map((id) => document.getElementById(id))
+      .filter(Boolean);
+    btns.forEach((b) => {
+      b.disabled = true;
+    });
+    try {
+      showKvmStatus(`${action}: working…`, true);
+      const res = await fetch("/api/kvm/manage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(data));
+      showKvmStatus(data.message || `${action} done`, !!data.ok);
+      if (data.state) renderKvmDeployStatus(data.state);
+      else await refreshKvmDeployStatus();
+    } catch (err) {
+      showKvmStatus(authErrorHint(err), false);
+    } finally {
+      btns.forEach((b) => {
+        b.disabled = false;
+      });
+    }
+  }
+
+  function startKvmStatusPolling() {
+    if (kvmStatusTimer) return;
+    kvmStatusTimer = setInterval(refreshKvmDeployStatus, 4000);
+  }
+
+  function stopKvmStatusPolling() {
+    if (kvmStatusTimer) {
+      clearInterval(kvmStatusTimer);
+      kvmStatusTimer = null;
+    }
+  }
+
+  // —— Lab network (inside KVM Deployer) ——
+  const labNetBody = document.getElementById("labNetBody");
+  const labNetStatusEl = document.getElementById("labNetStatus");
+  // Full MAC pool (up to 10) kept in memory; UI only renders needed/enabled rows.
+  let labNetHosts = [];
+
+  function showLabNetStatus(msg, ok) {
+    if (!labNetStatusEl) return;
+    labNetStatusEl.textContent = msg || "";
+    labNetStatusEl.classList.toggle("show", !!msg);
+    labNetStatusEl.classList.toggle("ok", !!ok);
+    labNetStatusEl.classList.toggle("err", !ok && !!msg);
+  }
+
+  function labNetNeededHosts(hosts) {
+    // Only rows with both hostname + IP (Ignition-needed). Ignore enabled-only
+    // ghosts and never invent pool-default placeholders.
+    return (hosts || []).filter((h) => {
+      if (!h) return false;
+      const hn = String(h.hostname || "").trim();
+      const ip = String(h.ip || "").trim();
+      return !!(hn && ip);
+    });
+  }
+
+  function collectLabNetForm() {
+    // Start from full pool so unused MAC slots stay reserved in the background.
+    const byMac = {};
+    (labNetHosts || []).forEach((h) => {
+      if (h && h.mac) byMac[h.mac] = { ...h };
+    });
+    if (labNetBody) {
+      labNetBody.querySelectorAll("tr").forEach((tr) => {
+        const mac = tr.dataset.mac || "";
+        if (!mac) return;
+        const hostname = (tr.querySelector('[data-f="hostname"]')?.value || "").trim();
+        const role = tr.querySelector('[data-f="role"]')?.value || "worker";
+        const ip = (tr.querySelector('[data-f="ip"]')?.value || "").trim();
+        const haproxy_cp = !!(tr.querySelector('[data-f="haproxy_cp"]')?.checked);
+        byMac[mac] = {
+          ...(byMac[mac] || { mac }),
+          mac,
+          hostname,
+          role,
+          ip,
+          haproxy_cp,
+          enabled: !!(hostname && ip),
+        };
+      });
+    }
+    const rows = Object.values(byMac);
+    return {
+      gateway: (document.getElementById("labGw")?.value || "").trim(),
+      netmask: "255.255.255.0",
+      dhcp_start: (document.getElementById("labDhcpStart")?.value || "").trim(),
+      dhcp_end: (document.getElementById("labDhcpEnd")?.value || "").trim(),
+      vip: (document.getElementById("labVip")?.value || "").trim(),
+      vip_prefix: 24,
+      bridge: "virbr-k8s",
+      hosts: rows,
+    };
+  }
+
+  function renderLabNet(data) {
+    if (!labNetBody) return;
+    if (document.getElementById("labGw") && data.gateway) {
+      document.getElementById("labGw").value = data.gateway;
+    }
+    if (document.getElementById("labVip") && data.vip) {
+      document.getElementById("labVip").value = data.vip;
+    }
+    if (document.getElementById("labDhcpStart") && data.dhcp_start) {
+      document.getElementById("labDhcpStart").value = data.dhcp_start;
+    }
+    if (document.getElementById("labDhcpEnd") && data.dhcp_end) {
+      document.getElementById("labDhcpEnd").value = data.dhcp_end;
+    }
+    labNetHosts = data.hosts || [];
+    const visible = labNetNeededHosts(labNetHosts);
+    if (!visible.length) {
+      labNetBody.innerHTML = `<tr class="lab-net-empty"><td colspan="5">No Ignition nodes yet — Generate Ignition to fill this table (spare MAC slots stay hidden).</td></tr>`;
+      return;
+    }
+    labNetBody.innerHTML = visible
+      .map((h) => {
+        const role = h.role === "control-plane" ? "control-plane" : "worker";
+        return `<tr data-mac="${h.mac}">
+          <td><input class="mac-ro" type="text" value="${h.mac}" readonly tabindex="-1" /></td>
+          <td><input data-f="hostname" type="text" value="${h.hostname || ""}" autocomplete="off" /></td>
+          <td>
+            <select data-f="role">
+              <option value="control-plane"${role === "control-plane" ? " selected" : ""}>control-plane</option>
+              <option value="worker"${role === "worker" ? " selected" : ""}>worker</option>
+            </select>
+          </td>
+          <td><input data-f="ip" type="text" value="${h.ip || ""}" placeholder="192.168.200.x" autocomplete="off" /></td>
+          <td class="cp-check"><input data-f="haproxy_cp" type="checkbox"${h.haproxy_cp ? " checked" : ""} /></td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  async function refreshLabNetwork() {
+    syncKvmToken();
+    if (!apiToken()) {
+      showLabNetStatus(authErrorHint(new Error("unauthorized")), false);
+      return;
+    }
+    try {
+      const res = await fetch("/api/lab-network", { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(data));
+      renderLabNet(data);
+      showLabNetStatus("", true);
+      labNetStatusEl.classList.remove("show");
+    } catch (err) {
+      showLabNetStatus(authErrorHint(err), false);
+    }
+  }
+
+  if (document.getElementById("labNetReloadBtn")) {
+    document.getElementById("labNetReloadBtn").addEventListener("click", refreshLabNetwork);
+  }
+  if (document.getElementById("labNetApplyBtn")) {
+    document.getElementById("labNetApplyBtn").addEventListener("click", async () => {
+      syncKvmToken();
+      if (!apiToken()) {
+        showLabNetStatus(authErrorHint(new Error("unauthorized")), false);
+        return;
+      }
+      const body = collectLabNetForm();
+      try {
+        showLabNetStatus("Applying k8snet + HAProxy…", true);
+        const res = await fetch("/api/lab-network/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders() },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(formatApiError(data));
+        renderLabNet(data);
+        showLabNetStatus(data.message || "Network applied.", true);
+        await refreshKvmHost();
+        await refreshKvmPlans();
+      } catch (err) {
+        showLabNetStatus(authErrorHint(err), false);
+      }
+    });
+  }
+  async function refreshKvmPage() {
+    syncKvmToken();
+    if (apiToken()) {
+      await refreshLabNetwork();
+      await refreshKvmHost();
+      await refreshKvmPlans();
+      await refreshKvmDeployStatus();
+    } else {
+      showKvmStatus(authErrorHint(new Error("unauthorized")), false);
+      showLabNetStatus(authErrorHint(new Error("unauthorized")), false);
+    }
+  }
+
+  if (document.getElementById("kvmHostRefreshBtn")) {
+    document.getElementById("kvmHostRefreshBtn").addEventListener("click", refreshKvmHost);
+  }
+  if (document.getElementById("kvmPlanRefreshBtn")) {
+    document.getElementById("kvmPlanRefreshBtn").addEventListener("click", refreshKvmPlans);
+  }
+  if (kvmRunEl) {
+    kvmRunEl.addEventListener("change", () => selectKvmPlan(kvmRunEl.value));
+  }
+  if (kvmApiTokenEl) {
+    kvmApiTokenEl.addEventListener("change", () => {
+      setApiToken(kvmApiTokenEl.value);
+      refreshKvmPage();
+    });
+  }
+  if (kvmDeployBtn) {
+    kvmDeployBtn.addEventListener("click", async () => {
+      syncKvmToken();
+      if (!apiToken()) {
+        showKvmStatus(authErrorHint(new Error("unauthorized")), false);
+        return;
+      }
+      const runId = kvmRunEl && kvmRunEl.value;
+      if (!runId || !kvmSelectedNodes.length) {
+        showKvmStatus("Select an ISO run with VMs first.", false);
+        return;
+      }
+      try {
+        showKvmStatus("Starting VM deploy…", true);
+        kvmDeployBtn.disabled = true;
+        const res = await fetch("/api/kvm/deploy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders() },
+          body: JSON.stringify({
+            run_id: runId,
+            replace: true,
+            nodes: kvmSelectedNodes.map((n) => ({
+              hostname: n.hostname,
+              vm_name: n.vm_name,
+              role: n.role,
+              ip: n.ip,
+              mac: n.mac,
+              iso: n.iso,
+              iso_path: n.iso_path,
+              vcpus: n.vcpus,
+              memory_mb: n.memory_mb,
+              disk_gb: n.disk_gb,
+            })),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(formatApiError(data));
+        renderKvmDeployStatus(data.state || data);
+        startKvmStatusPolling();
+        showKvmStatus("Deploy started — watching libvirt status…", true);
+      } catch (err) {
+        showKvmStatus(authErrorHint(err), false);
+      } finally {
+        updateKvmDeployEnabled();
+      }
+    });
+  }
+  if (document.getElementById("kvmGotoMonitorBtn")) {
+    document.getElementById("kvmGotoMonitorBtn").addEventListener("click", () => {
+      showPage("monitor");
+    });
+  }
+  if (document.getElementById("kvmStopBtn")) {
+    document.getElementById("kvmStopBtn").addEventListener("click", () => {
+      kvmManageVms("stop");
+    });
+  }
+  if (document.getElementById("kvmStartBtn")) {
+    document.getElementById("kvmStartBtn").addEventListener("click", () => {
+      kvmManageVms("start");
+    });
+  }
+  if (document.getElementById("kvmDestroyBtn")) {
+    document.getElementById("kvmDestroyBtn").addEventListener("click", () => {
+      kvmManageVms("destroy");
     });
   }
 

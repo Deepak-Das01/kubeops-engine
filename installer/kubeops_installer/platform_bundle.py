@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -14,6 +15,7 @@ from .mirror import ARTIFACTS_DIR, _sha256_file, _write_checksums, load_checksum
 BUNDLE_NAME = "kubeops-platform-bundle.tgz"
 BUNDLE_REL = f"kubeops-platform/{BUNDLE_NAME}"
 PLATFORM_REPO_DEFAULT = "https://github.com/Deepak-Das01/kubeops-platform.git"
+_VERSION_RE = re.compile(r"^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?)$")
 
 
 class PlatformBundleError(RuntimeError):
@@ -47,9 +49,177 @@ def resolve_platform_root() -> Path:
     )
 
 
+def _normalize_version(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    v = str(raw).strip().lower()
+    if not v or v in {"latest", "default", "current"}:
+        return None
+    m = _VERSION_RE.fullmatch(v)
+    if not m:
+        raise PlatformBundleError(
+            f"invalid platform version {raw!r} (expected latest or X.Y.Z)"
+        )
+    return m.group(1)
+
+
+def _semver_key(ver: str) -> tuple:
+    core, _, pre = ver.partition("-")
+    parts = []
+    for p in core.split("."):
+        try:
+            parts.append(int(p))
+        except ValueError:
+            parts.append(0)
+    while len(parts) < 3:
+        parts.append(0)
+    # Releases without pre-release sort after pre-releases of same core
+    return (parts[0], parts[1], parts[2], 1 if not pre else 0, pre)
+
+
 def _platform_version(root: Path) -> str:
     ver = (root / "VERSION").read_text(encoding="utf-8").strip() if (root / "VERSION").is_file() else ""
     return ver or "1.3.0"
+
+
+def _git_tags(root: Path) -> list[str]:
+    if not (root / ".git").exists() and not (root / ".git").is_file():
+        # .git may be a file (worktree) or missing
+        if not shutil.which("git"):
+            return []
+    try:
+        proc = subprocess.run(
+            ["git", "tag", "-l", "v*"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    out: list[str] = []
+    for line in proc.stdout.splitlines():
+        m = _VERSION_RE.fullmatch(line.strip())
+        if m:
+            out.append(m.group(1))
+    return sorted(set(out), key=_semver_key)
+
+
+def latest_platform_version(root: Path | None = None) -> str:
+    """Highest known version: max(git tags, working-tree VERSION)."""
+    root = root or resolve_platform_root()
+    candidates = _git_tags(root)
+    tree = _platform_version(root)
+    if tree and tree not in candidates:
+        candidates.append(tree)
+    if not candidates:
+        return tree or "1.3.0"
+    return max(candidates, key=_semver_key)
+
+
+def list_platform_versions(root: Path | None = None) -> dict:
+    """Versions available for the generate form (latest first in versions list)."""
+    try:
+        root = root or resolve_platform_root()
+    except PlatformBundleError as e:
+        return {
+            "ok": False,
+            "error": str(e),
+            "latest": None,
+            "versions": [],
+            "source": None,
+            "bundle": platform_bundle_status(),
+        }
+    tags = _git_tags(root)
+    tree = _platform_version(root)
+    versions = sorted(set(tags + ([tree] if tree else [])), key=_semver_key, reverse=True)
+    latest = latest_platform_version(root)
+    return {
+        "ok": True,
+        "latest": latest,
+        "versions": versions,
+        "working_tree": tree,
+        "source": str(root),
+        "bundle": platform_bundle_status(),
+    }
+
+
+def resolve_platform_version(requested: str | None = None, root: Path | None = None) -> str:
+    """Map request (None/latest/X.Y.Z) to a concrete version string."""
+    root = root or resolve_platform_root()
+    wanted = _normalize_version(requested)
+    if wanted is None:
+        return latest_platform_version(root)
+    known = set(_git_tags(root))
+    tree = _platform_version(root)
+    if tree:
+        known.add(tree)
+    if wanted not in known and wanted != tree:
+        # Still allow if a matching tag exists as vX.Y.Z even if list failed partially
+        tag = f"v{wanted}"
+        probe = subprocess.run(
+            ["git", "rev-parse", "--verify", f"refs/tags/{tag}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            raise PlatformBundleError(
+                f"platform version {wanted} not found in {root} "
+                f"(known: {', '.join(sorted(known, key=_semver_key)) or 'none'})"
+            )
+    return wanted
+
+
+def _prepare_version_tree(root: Path, version: str) -> Path:
+    """Return a source tree pinned to version (worktree when not already matching)."""
+    if _platform_version(root) == version:
+        return root
+    tag = f"v{version}"
+    probe = subprocess.run(
+        ["git", "rev-parse", "--verify", f"refs/tags/{tag}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        # No tag — only OK if working tree already that version (handled above)
+        raise PlatformBundleError(
+            f"git tag {tag} not found; cannot build platform version {version}"
+        )
+    wt = ARTIFACTS_DIR / "kubeops-platform" / f"src-{version}"
+    if wt.is_dir() and (wt / "VERSION").is_file():
+        cur = _platform_version(wt)
+        if cur == version and (wt / "scripts" / "install-operators.sh").is_file():
+            return wt
+        # Stale / wrong — remove and recreate
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(wt)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if wt.exists():
+            shutil.rmtree(wt, ignore_errors=True)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["git", "worktree", "add", "--detach", str(wt), tag],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise PlatformBundleError(
+            f"git worktree add {tag} failed:\n{proc.stderr or proc.stdout}"
+        )
+    return wt
 
 
 def _addon_rows(root: Path) -> list[tuple[str, str, str, str, str]]:
@@ -69,18 +239,54 @@ def _addon_rows(root: Path) -> list[tuple[str, str, str, str, str]]:
     return rows
 
 
-def build_operator_binaries(root: Path) -> None:
-    """Compile kubeops-* operators on the installer host (requires go)."""
-    go = shutil.which("go")
-    if not go:
-        raise PlatformBundleError("go is required on the installer host to build kubeops-platform operators")
-    op = root / "operator"
-    bin_dir = op / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
+def resolve_go_binary() -> str:
+    """Find go even when systemd PATH omits /usr/local/go/bin."""
+    found = shutil.which("go")
+    if found:
+        return found
+    for candidate in (
+        Path("/usr/local/go/bin/go"),
+        Path.home() / "go" / "bin" / "go",
+        Path("/usr/lib/go/bin/go"),
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    raise PlatformBundleError(
+        "go is required on the installer host to build kubeops-platform operators "
+        "(install Go or add it to PATH; expected /usr/local/go/bin/go)"
+    )
+
+
+def _go_build_env() -> dict[str, str]:
+    """Env for go build under systemd (HOME/GOPATH/GOMODCACHE often unset)."""
     env = os.environ.copy()
+    home = (env.get("HOME") or "").strip() or "/root"
+    env["HOME"] = home
+    gopath = Path(env.get("GOPATH") or (Path(home) / "go"))
+    gopath.mkdir(parents=True, exist_ok=True)
+    env["GOPATH"] = str(gopath)
+    if not (env.get("GOMODCACHE") or "").strip():
+        mod = gopath / "pkg" / "mod"
+        mod.mkdir(parents=True, exist_ok=True)
+        env["GOMODCACHE"] = str(mod)
     env["CGO_ENABLED"] = "0"
     env["GOOS"] = "linux"
     env["GOARCH"] = "amd64"
+    # Ensure go binary dir stays first when we invoke via absolute path
+    go_bin = str(Path(resolve_go_binary()).parent)
+    path = env.get("PATH") or "/usr/bin"
+    if go_bin not in path.split(":"):
+        env["PATH"] = f"{go_bin}:{path}"
+    return env
+
+
+def build_operator_binaries(root: Path) -> None:
+    """Compile kubeops-* operators on the installer host (requires go)."""
+    go = resolve_go_binary()
+    op = root / "operator"
+    bin_dir = op / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    env = _go_build_env()
     # Ensure modules are ready (network may be needed once)
     subprocess.run(
         [go, "mod", "tidy"],
@@ -182,27 +388,49 @@ def create_platform_tarball(root: Path, dest: Path) -> Path:
     return dest
 
 
-def ensure_platform_bundle(*, force: bool = False) -> Path:
+def ensure_platform_bundle(
+    *,
+    version: str | None = None,
+    force: bool = False,
+) -> Path:
     """
     Build operators (if needed) and publish bundle under installer/artifacts/kubeops-platform/.
     Updates artifacts/checksums.json with the bundle hash.
+
+    version=None/"latest" → newest tag or working-tree VERSION.
     """
-    root = resolve_platform_root()
+    repo = resolve_platform_root()
+    selected = resolve_platform_version(version, repo)
+    root = _prepare_version_tree(repo, selected)
     out_dir = ARTIFACTS_DIR / "kubeops-platform"
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / BUNDLE_NAME
+    meta_path = out_dir / "bundle.json"
+
+    prev_ver = None
+    if meta_path.is_file():
+        try:
+            prev_ver = json.loads(meta_path.read_text(encoding="utf-8")).get("version")
+        except (OSError, json.JSONDecodeError, TypeError):
+            prev_ver = None
+    version_changed = prev_ver != selected
 
     bin_console = root / "operator" / "bin" / "kubeops-console"
-    need_build = force or not bin_console.is_file()
+    need_build = force or version_changed or not bin_console.is_file()
     if need_build:
         build_operator_binaries(root)
     pack_operator_images(root)
 
-    if force or not dest.is_file() or dest.stat().st_mtime < bin_console.stat().st_mtime:
-        print(f"creating platform bundle {dest}...")
+    if (
+        force
+        or version_changed
+        or not dest.is_file()
+        or dest.stat().st_mtime < bin_console.stat().st_mtime
+    ):
+        print(f"creating platform bundle {dest} (version {selected})...")
         create_platform_tarball(root, dest)
     else:
-        print(f"platform bundle ready: {dest}")
+        print(f"platform bundle ready: {dest} (version {selected})")
 
     # Merge checksum into global checksums.json
     digest = _sha256_file(dest)
@@ -215,11 +443,13 @@ def ensure_platform_bundle(*, force: bool = False) -> Path:
     meta = {
         "bundle": BUNDLE_REL,
         "sha256": digest,
-        "version": _platform_version(root),
+        "version": selected,
+        "requested": version or "latest",
         "source": str(root),
+        "repo_root": str(repo),
         "repo": PLATFORM_REPO_DEFAULT,
     }
-    (out_dir / "bundle.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return dest
 
 
@@ -232,10 +462,16 @@ def platform_bundle_status() -> dict:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             meta = {}
+    latest = None
+    try:
+        latest = latest_platform_version()
+    except PlatformBundleError:
+        latest = meta.get("version")
     return {
         "ready": dest.is_file() and dest.stat().st_size > 0,
         "path": str(dest) if dest.is_file() else None,
         "rel": BUNDLE_REL,
         "size": dest.stat().st_size if dest.is_file() else 0,
+        "latest": latest,
         "meta": meta,
     }

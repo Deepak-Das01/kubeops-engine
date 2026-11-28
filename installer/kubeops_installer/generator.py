@@ -182,6 +182,7 @@ def render_cluster_env(
         f"KUBEOPS_ARTIFACT_CHECKSUMS='{checksums_json}'",
         "KUBEOPS_REQUIRE_JOIN_CA_HASH=1",
         f"KUBEOPS_INSTALL_PLATFORM={'1' if spec.install_kubeops_platform else '0'}",
+        f"KUBEOPS_PLATFORM_VERSION={spec.platform_version or ''}",
         "KUBEOPS_PLATFORM_AUTH_MODE=oidc",
         # Platform deploy waits until this many CP nodes are Ready
         f"KUBEOPS_EXPECTED_CONTROL_PLANES={len(cp_hosts)}",
@@ -523,9 +524,11 @@ def generate(
     api_token = (spec.api_token or "").strip() or generate_api_token()
     spec.api_token = api_token
     if spec.install_kubeops_platform:
-        from .platform_bundle import ensure_platform_bundle
+        from .platform_bundle import ensure_platform_bundle, resolve_platform_version
 
-        ensure_platform_bundle()
+        ensure_platform_bundle(version=spec.platform_version)
+        # Persist the concrete version that was packaged (latest → X.Y.Z)
+        spec.platform_version = resolve_platform_version(spec.platform_version)
     checksums = load_checksums(spec.k8s_version)
     checksums_json = json.dumps(checksums, separators=(",", ":"))
 
@@ -559,6 +562,7 @@ def generate(
         "artifact_base_url": spec.artifact_base_url,
         "bootstrap_token_ttl": spec.bootstrap_token_ttl,
         "install_kubeops_platform": spec.install_kubeops_platform,
+        "platform_version": spec.platform_version,
         "untaint_control_planes": spec.untaint_control_planes,
         "bootstrap_token": "[redacted]",
         "certificate_key": "[redacted]",

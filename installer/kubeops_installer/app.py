@@ -30,9 +30,32 @@ from .iso_builder import (
     list_generate_dirs,
     resolve_generate_dir,
 )
+from .kvm_deploy import (
+    KvmDeployError,
+    deploy_status,
+    deploy_vms,
+    host_check,
+    list_deploy_plans,
+    manage_cluster_vms,
+)
+from .lab_network import (
+    LabNetworkError,
+    apply_lab_network,
+    load_lab_network,
+    sync_lab_network_from_nodes,
+)
 from .mirror import ARTIFACTS_DIR, artifact_status, ensure_artifacts
 from .models import ClusterSpec, NodeSpec
+from .kubeconfig_fetch import (
+    KubeconfigError,
+    fetch_admin_kubeconfig,
+    host_kubeconfig_path,
+    resolve_cluster_name,
+    save_kubeconfig_to_host,
+)
+from .platform_bundle import PlatformBundleError, list_platform_versions
 from .progress import (
+    all_control_planes_node_ready,
     clear_progress,
     load_progress,
     mark_ignition_fetched,
@@ -62,6 +85,7 @@ class GenerateRequest(BaseModel):
     artifact_base_url: str | None = None
     bootstrap_token_ttl: str = "24h"
     install_kubeops_platform: bool = False
+    platform_version: str | None = None
     untaint_control_planes: bool = False
 
 
@@ -95,6 +119,50 @@ class IsoBuildRequest(BaseModel):
     base_iso: str | None = None
     hostnames: list[str] | None = None
     dest_console: str | None = "ttyS0,115200n8"
+
+
+class KvmNodeSpec(BaseModel):
+    hostname: str
+    vm_name: str | None = None
+    role: str = "worker"
+    ip: str | None = None
+    mac: str | None = None
+    iso: str | None = None
+    iso_path: str | None = None
+    vcpus: int = 2
+    memory_mb: int = 4096
+    disk_gb: int = 30
+
+
+class KvmDeployRequest(BaseModel):
+    run_id: str
+    nodes: list[KvmNodeSpec] = Field(min_length=1)
+    network: str = "k8snet"
+    replace: bool = True
+
+
+class KvmManageRequest(BaseModel):
+    action: str  # stop | start | destroy
+
+
+class LabHostRow(BaseModel):
+    mac: str
+    hostname: str = ""
+    role: str = "worker"
+    ip: str = ""
+    haproxy_cp: bool = False
+    enabled: bool = False
+
+
+class LabNetworkApplyRequest(BaseModel):
+    gateway: str = "192.168.200.1"
+    netmask: str = "255.255.255.0"
+    dhcp_start: str = "192.168.200.150"
+    dhcp_end: str = "192.168.200.200"
+    vip: str = "192.168.200.5"
+    vip_prefix: int = 24
+    bridge: str = "virbr-k8s"
+    hosts: list[LabHostRow] = Field(min_length=1)
 
 
 def _pick_port(preferred: int = 8787) -> int:
@@ -290,9 +358,115 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             raise HTTPException(404, "iso not found")
         return FileResponse(path, filename=name, media_type="application/x-cd-image")
 
+    @app.get("/api/lab-network", dependencies=[Depends(require_api_token)])
+    def api_lab_network_get() -> dict:
+        return load_lab_network()
+
+    @app.post("/api/lab-network/apply", dependencies=[Depends(require_api_token)])
+    def api_lab_network_apply(req: LabNetworkApplyRequest) -> dict:
+        try:
+            return apply_lab_network(req.model_dump())
+        except LabNetworkError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/kvm/host-check", dependencies=[Depends(require_api_token)])
+    def api_kvm_host_check() -> dict:
+        return host_check()
+
+    @app.get("/api/kvm/plans", dependencies=[Depends(require_api_token)])
+    def api_kvm_plans() -> dict:
+        return list_deploy_plans()
+
+    @app.post("/api/kvm/deploy", dependencies=[Depends(require_api_token)])
+    def api_kvm_deploy(req: KvmDeployRequest) -> dict:
+        try:
+            return deploy_vms(
+                run_id=req.run_id,
+                nodes=[n.model_dump() for n in req.nodes],
+                network=req.network or "k8snet",
+                replace=req.replace,
+            )
+        except KvmDeployError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/kvm/status", dependencies=[Depends(require_api_token)])
+    def api_kvm_status() -> dict:
+        return deploy_status()
+
+    @app.post("/api/kvm/manage", dependencies=[Depends(require_api_token)])
+    def api_kvm_manage(req: KvmManageRequest) -> dict:
+        """stop / start / destroy all known cluster VMs (Deploy status controls)."""
+        try:
+            return manage_cluster_vms(req.action)
+        except KvmDeployError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/platform/versions")
+    def api_platform_versions() -> dict:
+        """List kubeops-platform versions for the generate form (default = latest)."""
+        try:
+            return list_platform_versions()
+        except PlatformBundleError as e:
+            return {
+                "ok": False,
+                "error": str(e),
+                "latest": None,
+                "versions": [],
+                "source": None,
+                "bundle": {},
+            }
+
     @app.get("/api/cluster/progress", dependencies=[Depends(require_api_token)])
     def get_progress() -> dict:
-        return load_progress()
+        data = load_progress()
+        ready = all_control_planes_node_ready(data)
+        data["kubeconfig_available"] = ready
+        if ready:
+            try:
+                cname = resolve_cluster_name()
+                data["cluster_name"] = cname
+                data["kubeconfig_host_path"] = str(host_kubeconfig_path(cname))
+            except KubeconfigError:
+                data["cluster_name"] = resolve_cluster_name()
+                data["kubeconfig_host_path"] = f"/root/{data['cluster_name']}-config"
+        return data
+
+    @app.get("/api/cluster/kubeconfig", dependencies=[Depends(require_api_token)])
+    def get_kubeconfig() -> Response:
+        """Download admin kubeconfig once every CP reports node_ready:on."""
+        try:
+            text = fetch_admin_kubeconfig()
+            cname = resolve_cluster_name()
+        except KubeconfigError as e:
+            # Not ready yet → 409 so the UI can keep polling without looking broken
+            detail = str(e)
+            code = 409 if "node_ready" in detail else 503
+            raise HTTPException(status_code=code, detail=detail) from e
+        return Response(
+            content=text,
+            media_type="application/yaml",
+            headers={
+                "Content-Disposition": f'attachment; filename="{cname}-config"',
+            },
+        )
+
+    @app.post("/api/cluster/kubeconfig/save-host", dependencies=[Depends(require_api_token)])
+    def post_kubeconfig_save_host() -> dict:
+        """Write admin kubeconfig to /root/<cluster-name>-config on this host."""
+        try:
+            return save_kubeconfig_to_host()
+        except KubeconfigError as e:
+            detail = str(e)
+            code = 409 if "node_ready" in detail else 503
+            raise HTTPException(status_code=code, detail=detail) from e
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"write failed: {e}") from e
 
     @app.delete("/api/cluster/progress", dependencies=[Depends(require_api_token)])
     def delete_progress() -> dict:
@@ -392,7 +566,7 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             if req.install_kubeops_platform:
                 from .platform_bundle import ensure_platform_bundle
 
-                ensure_platform_bundle()
+                ensure_platform_bundle(version=req.platform_version)
             spec = ClusterSpec(
                 cluster_name=req.cluster_name or "cluster",
                 cni=req.cni,  # type: ignore[arg-type]
@@ -408,6 +582,7 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 api_token=api_token or None,
                 bootstrap_token_ttl=req.bootstrap_token_ttl,
                 install_kubeops_platform=req.install_kubeops_platform,
+                platform_version=req.platform_version,
                 untaint_control_planes=req.untaint_control_planes,
             )
             if req.auto_bootstrap and JOIN_INFO_PATH.is_file():
@@ -426,6 +601,25 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             ign_urls = {
                 n.hostname: f"{serve_base}/ign/{n.hostname}.ign{q}" for n in spec.nodes
             }
+            lab_net: dict[str, Any] = {}
+            try:
+                lab_net = sync_lab_network_from_nodes(
+                    list(spec.nodes),
+                    control_plane_endpoint=spec.control_plane_endpoint,
+                    apply=True,
+                )
+            except LabNetworkError as e:
+                lab_net = {
+                    "ok": False,
+                    "applied": False,
+                    "message": f"Lab network not updated: {e}",
+                }
+            except Exception as e:  # noqa: BLE001
+                lab_net = {
+                    "ok": False,
+                    "applied": False,
+                    "message": f"Lab network not updated: {e}",
+                }
             return {
                 "id": out.name,
                 "cluster_name": spec.cluster_name,
@@ -438,6 +632,7 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 "pod_cidr": spec.pod_cidr,
                 "auto_bootstrap": spec.auto_bootstrap,
                 "install_kubeops_platform": spec.install_kubeops_platform,
+                "platform_version": spec.platform_version,
                 "untaint_control_planes": spec.untaint_control_planes,
                 "control_plane_endpoint": spec.control_plane_endpoint,
                 "join_info_url": spec.join_info_url,
@@ -446,6 +641,7 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 "api_token": api_token,
                 "artifacts": artifact_status(req.k8s_version),
                 "progress": load_progress(),
+                "lab_network": lab_net,
             }
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=str(e)) from e

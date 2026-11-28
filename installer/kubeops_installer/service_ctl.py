@@ -112,6 +112,10 @@ def _unit_contents() -> str:
         Type=simple
         WorkingDirectory={installer}
         EnvironmentFile=-{ENV_FILE}
+        Environment=PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/snap/bin
+        Environment=HOME=/root
+        Environment=GOPATH=/root/go
+        Environment=GOMODCACHE=/root/go/pkg/mod
         ExecStart={py} -m kubeops_installer
         Restart=always
         RestartSec=3

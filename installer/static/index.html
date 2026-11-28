@@ -7,19 +7,20 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Oxanium:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=27" />
+  <link rel="stylesheet" href="/static/styles.css?v=33" />
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar" id="sidebar" aria-label="Main menu">
       <div class="sidebar-brand">
         <div class="sidebar-title">KubeOps <span>Engine</span></div>
-        <p class="sidebar-version">stable <strong>1.2.3</strong></p>
+        <p class="sidebar-version">stable <strong>1.2.7</strong></p>
         <p class="sidebar-tagline">Zero-touch FCOS Ignition for CRI-O, kubeadm, and Calico clusters.</p>
       </div>
       <nav class="side-nav">
         <button type="button" class="nav-item active" data-page="ignition" aria-current="page">Ignition configs</button>
         <button type="button" class="nav-item" data-page="iso">ISO Creation</button>
+        <button type="button" class="nav-item" data-page="kvm">KVM Deployer</button>
         <button type="button" class="nav-item" data-page="monitor">Monitor Host</button>
         <button type="button" class="nav-item" data-page="docs">Documentation</button>
       </nav>
@@ -72,6 +73,14 @@
               <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
               <span class="toggle-state" id="installPlatformState">Off</span>
             </label>
+            <div class="platform-version-field" id="platformVersionField" hidden>
+              <label for="platformVersion">Platform version
+                <select id="platformVersion">
+                  <option value="latest">latest</option>
+                </select>
+              </label>
+              <p class="toggle-hint">Default is <strong>latest</strong> (newest git tag / working-tree <code>VERSION</code>). Picked version is packaged into the artifact bundle on Generate.</p>
+            </div>
           </div>
           <div class="toggle-field">
             <span class="toggle-label">Untaint control-planes</span>
@@ -144,12 +153,114 @@
       </div>
     </div>
 
+    <div class="page" id="page-kvm" data-page="kvm" hidden>
+      <div class="panel" id="kvmLabNetPanel">
+        <h2>Lab network</h2>
+        <p class="hint">Shows only nodes from your Ignition form (MACs stay fixed; spare pool slots stay hidden). Edit IPs/hostnames if needed, then <strong>Apply network</strong> for <code>k8snet</code> + HAProxy. Generate Ignition refreshes this list. Redeploy VMs with the <em>same MACs</em> after IP changes.</p>
+        <div class="grid-2">
+          <label>Gateway
+            <input id="labGw" type="text" value="192.168.200.1" autocomplete="off" />
+          </label>
+          <label>API VIP
+            <input id="labVip" type="text" value="192.168.200.5" autocomplete="off" />
+          </label>
+          <label>DHCP range start
+            <input id="labDhcpStart" type="text" value="192.168.200.150" autocomplete="off" />
+          </label>
+          <label>DHCP range end
+            <input id="labDhcpEnd" type="text" value="192.168.200.200" autocomplete="off" />
+          </label>
+        </div>
+        <div class="lab-net-table-wrap">
+          <table class="lab-net-table" id="labNetTable">
+            <thead>
+              <tr>
+                <th>MAC (fixed)</th>
+                <th>Hostname</th>
+                <th>Role</th>
+                <th>IP</th>
+                <th>HAProxy CP</th>
+              </tr>
+            </thead>
+            <tbody id="labNetBody"></tbody>
+          </table>
+        </div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-ghost" id="labNetReloadBtn">Reload</button>
+          <button type="button" class="btn btn-primary" id="labNetApplyBtn">Apply network</button>
+        </div>
+        <div class="status" id="labNetStatus"></div>
+      </div>
+
+      <div class="panel" id="kvmHostPanel">
+        <h2>Host check</h2>
+        <p class="hint">Verifies this hypervisor can run a KVM cluster: CPU virt, KVM device, memory/disk headroom, libvirt tools, and <code>k8snet</code>.</p>
+        <div class="row-actions">
+          <button type="button" class="btn btn-ghost" id="kvmHostRefreshBtn">Re-check host</button>
+          <span class="kvm-badge" id="kvmEligibleBadge">Checking…</span>
+        </div>
+        <details class="kvm-host-details" id="kvmHostDetails">
+          <summary>
+            <span class="kvm-host-details-label">View host checks</span>
+            <span class="kvm-host-details-count" id="kvmHostCheckCount"></span>
+          </summary>
+          <div class="kvm-host-details-body">
+            <div class="kvm-host-meta" id="kvmHostMeta"></div>
+            <div class="kvm-checks" id="kvmChecks"></div>
+          </div>
+        </details>
+      </div>
+
+      <div class="panel" id="kvmPlanPanel">
+        <h2>VM requirements</h2>
+        <p class="hint">Pick a generate run that already has customized ISOs. Adjust <strong>vCPUs</strong>, <strong>memory</strong>, and <strong>disk</strong> with + / −. MAC/IP come from <code>k8snet</code> DHCP reservations when present.</p>
+        <div class="grid-2">
+          <label>API token
+            <input id="kvmApiToken" type="password" autocomplete="off" spellcheck="false" placeholder="from Generate (or installer.env)" />
+          </label>
+          <label>ISO run
+            <select id="kvmRun"></select>
+          </label>
+        </div>
+        <div class="kvm-totals" id="kvmTotals"></div>
+        <div class="kvm-vms" id="kvmVms"></div>
+        <div class="row-actions">
+          <button type="button" class="btn btn-ghost" id="kvmPlanRefreshBtn">Refresh plans</button>
+          <button type="button" class="btn btn-primary" id="kvmDeployBtn" disabled>Deploy VMs</button>
+        </div>
+        <div class="status" id="kvmStatus"></div>
+      </div>
+
+      <div class="panel" id="kvmStatusPanel">
+        <h2>Deploy status</h2>
+        <p class="hint">Live libvirt state while customized ISOs install. When every VM is running from disk, continue on <strong>Monitor Host</strong> for the engine bootstrap / platform flow.</p>
+        <div class="row-actions kvm-power-actions">
+          <button type="button" class="btn btn-ghost" id="kvmStopBtn" title="ACPI shutdown all running VMs">Stop</button>
+          <button type="button" class="btn btn-ghost" id="kvmStartBtn" title="Start all shut-off VMs">Start</button>
+          <button type="button" class="btn btn-ghost kvm-btn-danger" id="kvmDestroyBtn" title="Undefine all VMs and delete disks">Destroy</button>
+        </div>
+        <div class="kvm-deploy-list" id="kvmDeployList"></div>
+        <div class="kvm-monitor-cta" id="kvmMonitorCta" hidden>
+          <p>VMs are ready. Engine installation continues inside the guests.</p>
+          <button type="button" class="btn btn-primary" id="kvmGotoMonitorBtn">Go to Monitor Host</button>
+        </div>
+      </div>
+    </div>
+
     <div class="page" id="page-monitor" data-page="monitor" hidden>
       <div class="panel progress-panel" id="progressPanel">
         <h2>Control-plane progress</h2>
         <p class="hint">Live timeline for CP nodes. Starts at <code>pending</code>; flips to <code>ignition_fetched</code> when the ISO downloads Ignition, then guest reporters refine phases through Ready. With <strong>Install KubeOps Platform</strong> on, primary holds at <code>platform</code> until <em>all</em> control-planes are Ready, then installs console/operators (~90–99%) and finishes at <code>ready</code> 100%.</p>
         <div class="progress-empty" id="progressEmpty">No progress yet — generate Ignition configs, then boot control-plane nodes. Heartbeats appear here automatically.</div>
         <div class="progress-list" id="progressList"></div>
+        <div class="kubeconfig-cta" id="kubeconfigCta" hidden>
+          <p>All control-plane nodes report <code>node_ready:on</code>. Download the admin kubeconfig, or save it on this host as <code id="kubeconfigHostPathHint">/root/&lt;cluster-name&gt;-config</code>.</p>
+          <div class="kubeconfig-actions">
+            <a class="btn btn-primary" id="kubeconfigDownloadBtn" href="#">Download kubeconfig</a>
+            <button type="button" class="btn btn-ghost" id="kubeconfigSaveHostBtn">Save to host</button>
+          </div>
+          <p class="kubeconfig-save-status" id="kubeconfigSaveStatus" hidden></p>
+        </div>
       </div>
     </div>
 
@@ -160,6 +271,6 @@
     </div>
   </div>
   </div>
-  <script src="/static/app.js?v=20"></script>
+  <script src="/static/app.js?v=32"></script>
 </body>
 </html>

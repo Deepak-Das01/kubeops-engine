@@ -252,3 +252,46 @@ def progress_summary(store: dict[str, Any] | None = None) -> dict[str, Any]:
         "progress_ready_count": ready,
         "progress_failed_count": failed,
     }
+
+
+def _cond_on(conditions: Any, key: str) -> bool:
+    if not isinstance(conditions, dict):
+        return False
+    val = conditions.get(key)
+    return val is True or val == "true" or val == "on"
+
+
+def control_plane_nodes(store: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    data = store or load_progress()
+    nodes = data.get("nodes") or {}
+    out: list[dict[str, Any]] = []
+    for n in nodes.values():
+        if not isinstance(n, dict):
+            continue
+        role = str(n.get("role") or "control-plane")
+        if role != "control-plane":
+            continue
+        out.append(n)
+    return out
+
+
+def all_control_planes_node_ready(store: dict[str, Any] | None = None) -> bool:
+    """True when every tracked CP reports conditions.node_ready."""
+    cps = control_plane_nodes(store)
+    if not cps:
+        return False
+    return all(_cond_on(n.get("conditions"), "node_ready") for n in cps)
+
+
+def primary_control_plane(store: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    cps = control_plane_nodes(store)
+    if not cps:
+        return None
+    for n in cps:
+        if str(n.get("bootstrap") or "") == "primary":
+            return n
+    # Fall back to first CP with an IP
+    for n in cps:
+        if n.get("ip"):
+            return n
+    return cps[0]

@@ -60,7 +60,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         from .platform_bundle import ensure_platform_bundle
 
         print("building kubeops-platform artifact bundle...")
-        ensure_platform_bundle()
+        ensure_platform_bundle(version=getattr(args, "platform_version", None))
 
     spec = ClusterSpec(
         cluster_name=getattr(args, "cluster_name", None) or "cluster",
@@ -79,6 +79,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
         install_kubeops_platform=bool(
             getattr(args, "install_kubeops_platform", False)
         ),
+        platform_version=getattr(args, "platform_version", None),
         untaint_control_planes=bool(
             getattr(args, "untaint_control_planes", False)
         ),
@@ -289,6 +290,11 @@ def build_parser() -> argparse.ArgumentParser:
         dest="install_kubeops_platform",
         action="store_false",
         help="normal cluster only (default)",
+    )
+    g.add_argument(
+        "--platform-version",
+        default=None,
+        help="kubeops-platform version to package (default: latest tag / VERSION)",
     )
     g.add_argument(
         "--untaint-control-planes",
