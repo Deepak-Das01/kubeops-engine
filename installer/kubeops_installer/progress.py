@@ -25,6 +25,7 @@ PHASE_RANK: dict[str, int] = {
     "joining": 50,
     "cni": 60,
     "dns": 70,
+    "platform": 75,  # kubeops-platform install on primary (optional)
     "ready": 80,
     "failed": 90,
 }
@@ -168,13 +169,21 @@ def upsert_progress(
             elif phase == cur_phase:
                 phase_applied = True
 
-        # Avoid lower-rank heartbeats overwriting newer percent/detail
+        # Avoid lower-rank heartbeats overwriting newer percent/detail.
+        # Percent is monotonic (except failed → recovery) so platform/telemetry
+        # heartbeats cannot regress the Monitor Host bar.
         if percent is not None and phase_applied:
             try:
-                node["percent"] = max(0, min(100, int(percent)))
+                incoming = max(0, min(100, int(percent)))
+                cur_pct = int(node.get("percent") or 0)
+                if phase == "failed" or force_phase:
+                    node["percent"] = incoming
+                else:
+                    node["percent"] = max(cur_pct, incoming)
             except (TypeError, ValueError):
                 pass
         if detail is not None and phase_applied:
+            # Prefer newer detail when percent advanced or phase changed
             node["detail"] = str(detail)[:500]
         if role:
             node["role"] = role

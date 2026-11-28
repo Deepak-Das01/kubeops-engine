@@ -56,6 +56,12 @@ def cmd_generate(args: argparse.Namespace) -> int:
         ensure_artifacts(args.k8s_version)
 
     api_token = args.api_token or os.environ.get("KUBEOPS_API_TOKEN") or None
+    if getattr(args, "install_kubeops_platform", False):
+        from .platform_bundle import ensure_platform_bundle
+
+        print("building kubeops-platform artifact bundle...")
+        ensure_platform_bundle()
+
     spec = ClusterSpec(
         cluster_name=getattr(args, "cluster_name", None) or "cluster",
         cni=cni,
@@ -70,6 +76,12 @@ def cmd_generate(args: argparse.Namespace) -> int:
         artifact_base_url=artifact_url if args.auto_bootstrap else None,
         api_token=api_token,
         bootstrap_token_ttl=args.bootstrap_token_ttl,
+        install_kubeops_platform=bool(
+            getattr(args, "install_kubeops_platform", False)
+        ),
+        untaint_control_planes=bool(
+            getattr(args, "untaint_control_planes", False)
+        ),
     )
     butane = find_butane()
     out = generate(
@@ -94,6 +106,12 @@ def cmd_generate(args: argparse.Namespace) -> int:
         print(f"artifacts: {spec.artifact_base_url}")
         print(f"api-token file: {out}/.api-token  (chmod 600)")
         print("export KUBEOPS_API_TOKEN=$(cat %s/.api-token) before serve" % out)
+    print(
+        f"kubeops-platform: {'ENABLED (all CPs preload; primary deploys)' if spec.install_kubeops_platform else 'disabled'}"
+    )
+    print(
+        f"untaint-control-planes: {'on' if spec.untaint_control_planes else 'off'}"
+    )
     return 0
 
 
@@ -258,6 +276,32 @@ def build_parser() -> argparse.ArgumentParser:
         "--bootstrap-token-ttl",
         default="24h",
         help="kubeadm bootstrap token TTL (default 24h; avoid 0 in production)",
+    )
+    g.add_argument(
+        "--install-kubeops-platform",
+        dest="install_kubeops_platform",
+        action="store_true",
+        default=False,
+        help="after bootstrap, every CP preloads images; primary deploys kubeops-platform after all CPs Ready",
+    )
+    g.add_argument(
+        "--no-install-kubeops-platform",
+        dest="install_kubeops_platform",
+        action="store_false",
+        help="normal cluster only (default)",
+    )
+    g.add_argument(
+        "--untaint-control-planes",
+        dest="untaint_control_planes",
+        action="store_true",
+        default=False,
+        help="remove control-plane NoSchedule taint (allow workloads on CPs)",
+    )
+    g.add_argument(
+        "--no-untaint-control-planes",
+        dest="untaint_control_planes",
+        action="store_false",
+        help="keep control-plane NoSchedule taint (default)",
     )
     g.set_defaults(func=cmd_generate)
 

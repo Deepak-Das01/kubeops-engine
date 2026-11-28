@@ -73,9 +73,34 @@
     }
   }
 
+  function setApiToken(tok) {
+    const value = (tok || "").trim();
+    try {
+      if (value) sessionStorage.setItem("kubeops_api_token", value);
+      else sessionStorage.removeItem("kubeops_api_token");
+    } catch (_) {
+      /* ignore */
+    }
+    const isoTok = document.getElementById("isoApiToken");
+    if (isoTok && isoTok.value.trim() !== value) isoTok.value = value;
+    return value;
+  }
+
   function authHeaders() {
     const tok = apiToken();
     return tok ? { Authorization: `Bearer ${tok}` } : {};
+  }
+
+  function authErrorHint(err) {
+    const msg = String(err && err.message ? err.message : err || "");
+    if (/unauthorized|401/i.test(msg) || !apiToken()) {
+      return (
+        "Unauthorized — ISO APIs need the installer API token. " +
+        "Generate Ignition first (token is saved automatically), or paste " +
+        "KUBEOPS_API_TOKEN from /etc/kubeops/installer.env into API token and Refresh."
+      );
+    }
+    return msg;
   }
 
   function renderProgress(data) {
@@ -94,7 +119,11 @@
         const phase = n.phase || "pending";
         const pct = Math.max(0, Math.min(100, Number(n.percent) || 0));
         const cond = n.conditions || {};
-        const chips = ["kubelet", "apiserver", "etcd", "cni_pods", "node_ready"]
+        const chipKeys = ["kubelet", "apiserver", "etcd", "cni_pods", "node_ready"];
+        if (Object.prototype.hasOwnProperty.call(cond, "platform") || phase === "platform") {
+          chipKeys.push("platform");
+        }
+        const chips = chipKeys
           .map((k) => {
             const on = cond[k] === true || cond[k] === "true";
             return `<span class="${on ? "on" : "off"}">${k}:${on ? "on" : "off"}</span>`;
@@ -214,6 +243,28 @@
 
   document.getElementById("wizard").classList.add("active");
 
+  const platformToggle = document.getElementById("installPlatform");
+  const platformState = document.getElementById("installPlatformState");
+  function syncPlatformToggle() {
+    if (!platformToggle || !platformState) return;
+    platformState.textContent = platformToggle.checked ? "On" : "Off";
+  }
+  if (platformToggle) {
+    platformToggle.addEventListener("change", syncPlatformToggle);
+    syncPlatformToggle();
+  }
+
+  const untaintToggle = document.getElementById("untaintControlPlanes");
+  const untaintState = document.getElementById("untaintControlPlanesState");
+  function syncUntaintToggle() {
+    if (!untaintToggle || !untaintState) return;
+    untaintState.textContent = untaintToggle.checked ? "On" : "Off";
+  }
+  if (untaintToggle) {
+    untaintToggle.addEventListener("change", syncUntaintToggle);
+    syncUntaintToggle();
+  }
+
   document.getElementById("generateBtn").addEventListener("click", async () => {
     resultsEl.innerHTML = "";
     downloadLink.style.display = "none";
@@ -249,6 +300,9 @@
     const serveHost = hostInput.value.trim() || "192.168.200.1";
     const servePort = Number(window.location.port) || 8787;
     const autoBootstrap = document.getElementById("autoBootstrap").value === "1";
+    const installPlatform = !!document.getElementById("installPlatform").checked;
+    const untaintControlPlanes = !!document.getElementById("untaintControlPlanes")
+      .checked;
     const clusterName = (document.getElementById("clusterName").value || "").trim();
     if (!clusterName) {
       showStatus("Cluster name is required.", false);
@@ -266,6 +320,8 @@
       serve_host: serveHost,
       serve_port: servePort,
       auto_bootstrap: autoBootstrap,
+      install_kubeops_platform: installPlatform,
+      untaint_control_planes: untaintControlPlanes,
       control_plane_endpoint: document.getElementById("cpEndpoint").value.trim() || null,
       join_info_url: `http://${serveHost}:${servePort}/api/cluster/join-info`,
       bootstrap_token_ttl:
@@ -283,14 +339,10 @@
         throw new Error(formatApiError(data));
       }
       if (data.api_token) {
-        try {
-          sessionStorage.setItem("kubeops_api_token", data.api_token);
-        } catch (_) {
-          /* ignore */
-        }
+        setApiToken(data.api_token);
       }
       showStatus(
-        `Generated ${data.id}\ncluster=${data.cluster_name || clusterName}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}\nauth=${data.auth_required ? "required" : "off"}\nzip=${data.zip || "-"}`,
+        `Generated ${data.id}\ncluster=${data.cluster_name || clusterName}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} platform=${data.install_kubeops_platform ? "on" : "off"} untaint=${data.untaint_control_planes ? "on" : "off"} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}\nauth=${data.auth_required ? "required" : "off"}\nzip=${data.zip || "-"}`,
         true
       );
       downloadLink.href = data.download_url;
@@ -324,9 +376,24 @@
   const isoDestDeviceEl = document.getElementById("isoDestDevice");
   const isoBaseIsoEl = document.getElementById("isoBaseIso");
   const isoDestConsoleEl = document.getElementById("isoDestConsole");
+  const isoApiTokenEl = document.getElementById("isoApiToken");
   const isoToolStatusEl = document.getElementById("isoToolStatus");
   const isoStatusEl = document.getElementById("isoStatus");
   const isoResultsEl = document.getElementById("isoResults");
+
+  if (isoApiTokenEl) {
+    isoApiTokenEl.value = apiToken();
+    isoApiTokenEl.addEventListener("change", () => {
+      setApiToken(isoApiTokenEl.value);
+      refreshIsoPage();
+    });
+    isoApiTokenEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        setApiToken(isoApiTokenEl.value);
+        refreshIsoPage();
+      }
+    });
+  }
 
   function showIsoStatus(msg, ok) {
     if (!isoStatusEl) return;
@@ -343,10 +410,22 @@
 
   async function refreshIsoPage() {
     if (!isoRunEl) return;
+    if (isoApiTokenEl && isoApiTokenEl.value.trim()) {
+      setApiToken(isoApiTokenEl.value);
+    }
+    if (!apiToken()) {
+      showIsoStatus(authErrorHint(new Error("unauthorized")), false);
+      if (isoToolStatusEl) {
+        isoToolStatusEl.textContent = "Waiting for API token…";
+      }
+      return;
+    }
     try {
       const res = await fetch("/api/iso/status", { headers: authHeaders() });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(formatApiError(data));
+      showIsoStatus("", true);
+      isoStatusEl.classList.remove("show");
       const tool = data.tool || {};
       if (isoToolStatusEl) {
         if (tool.ok) {
@@ -392,7 +471,7 @@
         isoResultsEl.innerHTML = "";
       }
     } catch (err) {
-      showIsoStatus(String(err.message || err), false);
+      showIsoStatus(authErrorHint(err), false);
     }
   }
 
@@ -415,6 +494,13 @@
   }
   if (document.getElementById("isoBuildBtn")) {
     document.getElementById("isoBuildBtn").addEventListener("click", async () => {
+      if (isoApiTokenEl && isoApiTokenEl.value.trim()) {
+        setApiToken(isoApiTokenEl.value);
+      }
+      if (!apiToken()) {
+        showIsoStatus(authErrorHint(new Error("unauthorized")), false);
+        return;
+      }
       const runId = (isoRunEl && isoRunEl.value) || "";
       if (!runId) {
         showIsoStatus("Generate Ignition first, then pick a run.", false);
@@ -461,7 +547,7 @@
           })
           .join("");
       } catch (err) {
-        showIsoStatus(String(err.message || err), false);
+        showIsoStatus(authErrorHint(err), false);
       }
     });
   }

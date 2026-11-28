@@ -169,6 +169,53 @@ def cmd_stop(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_restart(args: argparse.Namespace) -> int:
+    """Reload package + unit, then restart so running API matches on-disk configs."""
+    _require_root()
+    py = _venv_python()
+    if not py.is_file():
+        print(f"error: missing venv at {py}", file=sys.stderr)
+        print("create it: cd installer && python3 -m venv .venv && .venv/bin/pip install -e .", file=sys.stderr)
+        return 1
+    if not UNIT_DST.is_file():
+        print("error: service not installed — run: sudo kubeops-install install", file=sys.stderr)
+        return 1
+
+    # 1) Reinstall editable package so __version__ / scripts / static match git tree
+    print(f"reinstalling package into {py} ...")
+    _run([str(py), "-m", "pip", "install", "-e", str(_installer_dir()), "-q"], check=True)
+
+    # 2) Refresh systemd unit (paths / ExecStart) without wiping installer.env
+    UNIT_DST.write_text(_unit_contents(), encoding="utf-8")
+    print(f"refreshed {UNIT_DST}")
+    if not ENV_FILE.is_file():
+        _write_env_file()
+    else:
+        print(f"keeping existing {ENV_FILE}")
+
+    # 3) Drop any ad-hoc processes that could hold the bind port
+    subprocess.run(["pkill", "-f", "python -m kubeops_installer"], check=False)
+
+    # 4) Restart service
+    _run(["systemctl", "daemon-reload"])
+    _run(["systemctl", "restart", UNIT_NAME])
+    print(f"restarted {UNIT_NAME}")
+
+    # 5) Wait briefly for HTTP health, then print aligned status
+    env = _load_env_file(ENV_FILE)
+    port = int(env.get("KUBEOPS_PORT") or "8787")
+    token = env.get("KUBEOPS_API_TOKEN") or ""
+    health = None
+    for _ in range(15):
+        time.sleep(1)
+        health = _health(port, token)
+        if health:
+            break
+    if not health:
+        print("warning: service restarted but HTTP health not ready yet", file=sys.stderr)
+    return cmd_status(args)
+
+
 def _health(port: int, token: str) -> dict | None:
     url = f"http://127.0.0.1:{port}/api/health"
     req = urllib.request.Request(url)
@@ -275,6 +322,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     t = sub.add_parser("stop", help="Stop kubeops-installer.service")
     t.set_defaults(func=cmd_stop)
+
+    r = sub.add_parser(
+        "restart",
+        help="Reinstall package into venv, refresh unit, restart service (aligns running API with on-disk configs)",
+    )
+    r.set_defaults(func=cmd_restart)
 
     st = sub.add_parser("status", help="Show service, env, and HTTP health details")
     st.set_defaults(func=cmd_status)

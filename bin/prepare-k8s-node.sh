@@ -7,6 +7,34 @@ mkdir -p "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
 echo "=== prepare $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
 
+# CRI-O ships 100-crio-bridge.conflist → bridge "cni0" on 10.85.0.0/16.
+# Flannel/Calico also use bridge name cni0 for the pod CIDR. If anything
+# (e.g. CoreDNS) attaches via the CRI-O bridge first, Flannel fails with:
+#   failed to set bridge addr: "cni0" already has an IP address different from …
+ensure_crio_no_default_cni0_unit() {
+  mkdir -p /etc/systemd/system/crio.service.d
+  cat > /etc/systemd/system/crio.service.d/20-no-default-cni0.conf <<'EOF'
+[Service]
+# Drop CRI-O's default CNI bridge before every start (package may reinstall it).
+ExecStartPre=-/bin/rm -f /etc/cni/net.d/100-crio-bridge.conflist /etc/cni/net.d/11-crio-ipv4-bridge.conflist /etc/cni/net.d/87-podman-bridge.conflist
+EOF
+}
+
+clear_crio_default_cni0() {
+  ensure_crio_no_default_cni0_unit
+  rm -f /etc/cni/net.d/100-crio-bridge.conflist \
+        /etc/cni/net.d/11-crio-ipv4-bridge.conflist \
+        /etc/cni/net.d/87-podman-bridge.conflist 2>/dev/null || true
+  # Only tear down cni0 when it still holds CRI-O's default range — never a
+  # healthy Flannel (10.244) / Calico pod-CIDR bridge.
+  if ip -4 addr show cni0 2>/dev/null | grep -qE 'inet 10\.85\.'; then
+    echo "removing CRI-O default cni0 (10.85.0.0/16) so cluster CNI can own the bridge"
+    ip link set cni0 down 2>/dev/null || true
+    ip link delete cni0 2>/dev/null || true
+    rm -rf /var/lib/cni/networks/crio
+  fi
+}
+
 # Stale marker after reboot without layered cri-o — force a real re-prepare
 if [ -f "$MARKER" ] && ! rpm -q cri-o >/dev/null 2>&1; then
   echo "stale prepare marker without cri-o package — clearing"
@@ -20,8 +48,11 @@ if [ -f "$MARKER" ] && systemctl is-active --quiet crio; then
 [Service]
 WatchdogSec=0
 EOF
+  ensure_crio_no_default_cni0_unit
+  clear_crio_default_cni0
   systemctl daemon-reload || true
   systemctl enable --now crio kubelet || true
+  clear_crio_default_cni0
   exit 0
 fi
 
@@ -296,6 +327,9 @@ cat > /etc/systemd/system/crio.service.d/10-nowatchdog.conf <<'EOF'
 [Service]
 WatchdogSec=0
 EOF
+ensure_crio_no_default_cni0_unit
+# Remove default bridge conf before the first start when possible
+clear_crio_default_cni0
 
 kubeops_progress preparing 40 "starting CRI-O and enabling kubelet"
 systemctl daemon-reload
@@ -311,6 +345,9 @@ for i in $(seq 1 60); do
   sleep 2
 done
 systemctl is-active crio
+
+# Package install / first start may have rewritten 100-crio-bridge.conflist
+clear_crio_default_cni0
 
 touch "$MARKER"
 kubeops_progress prepared 45 "prepare-k8s-node complete (CRI-O ready)"

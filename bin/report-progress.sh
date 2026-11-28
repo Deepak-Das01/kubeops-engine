@@ -47,8 +47,10 @@ fi
 
 prepared=false
 bootstrapped=false
+platform_installed=false
 [ -f /var/lib/k8s-node-prepared ] && prepared=true
 [ -f /var/lib/k8s-bootstrapped ] && bootstrapped=true
+[ -f /var/lib/kubeops-platform-installed ] && platform_installed=true
 
 # Escape JSON strings lightly
 json_escape() {
@@ -70,7 +72,7 @@ payload=$(cat <<EOF
   "phase": "$(json_escape "$phase")",
   "percent": ${percent:-0},
   "detail": "$(json_escape "$detail")",
-  "markers": {"prepared": ${prepared}, "bootstrapped": ${bootstrapped}},
+  "markers": {"prepared": ${prepared}, "bootstrapped": ${bootstrapped}, "platform_installed": ${platform_installed}},
   "source": "$(json_escape "$source_name")"${conditions_field}
 }
 EOF

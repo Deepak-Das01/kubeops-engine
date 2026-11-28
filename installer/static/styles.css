@@ -389,6 +389,101 @@ textarea:focus {
   width: auto;
 }
 
+.toggle-field {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.85rem 0 0.15rem;
+  border-top: 1px solid var(--line);
+  margin-top: 0.25rem;
+}
+
+.toggle-label {
+  font-size: 0.82rem;
+  color: var(--mist);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.toggle-hint {
+  margin: 0;
+  color: var(--mist);
+  font-size: 0.88rem;
+  text-transform: none;
+  letter-spacing: 0;
+  line-height: 1.4;
+  max-width: 52rem;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  cursor: pointer;
+  user-select: none;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--foam);
+  font-size: 0.95rem;
+  width: fit-content;
+}
+
+.toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.toggle-track {
+  position: relative;
+  width: 3.1rem;
+  height: 1.7rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--line);
+  transition: background 0.18s ease, border-color 0.18s ease;
+  flex-shrink: 0;
+}
+
+.toggle-thumb {
+  position: absolute;
+  top: 0.18rem;
+  left: 0.18rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  background: var(--foam);
+  transition: transform 0.18s ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.toggle input:checked + .toggle-track {
+  background: rgba(210, 242, 107, 0.35);
+  border-color: rgba(210, 242, 107, 0.65);
+}
+
+.toggle input:checked + .toggle-track .toggle-thumb {
+  transform: translateX(1.35rem);
+}
+
+.toggle input:focus-visible + .toggle-track {
+  outline: 2px solid rgba(210, 242, 107, 0.45);
+  outline-offset: 2px;
+}
+
+.toggle-state {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  min-width: 2rem;
+  color: var(--mist);
+}
+
+.toggle input:checked ~ .toggle-state {
+  color: var(--accent);
+}
+
 .status {
   display: none;
   margin-top: 0.75rem;
@@ -530,6 +625,7 @@ textarea:focus {
 .phase-badge.joining,
 .phase-badge.cni,
 .phase-badge.dns,
+.phase-badge.platform,
 .phase-badge.booting {
   color: var(--warn);
   border-color: rgba(255, 180, 84, 0.35);

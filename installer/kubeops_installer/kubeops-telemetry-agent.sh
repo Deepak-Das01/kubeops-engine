@@ -29,6 +29,10 @@ if systemctl is-failed --quiet kubeops-bootstrap.service 2>/dev/null; then
   "$REPORT" failed 0 "kubeops-bootstrap.service failed"
   exit 0
 fi
+if systemctl is-failed --quiet kubeops-platform.service 2>/dev/null; then
+  "$REPORT" failed 0 "kubeops-platform.service failed"
+  exit 0
+fi
 
 # Post-bootstrap: probe cluster health with host kubectl
 if [ -f /var/lib/k8s-bootstrapped ]; then
@@ -36,6 +40,36 @@ if [ -f /var/lib/k8s-bootstrapped ]; then
   admin_conf="${KUBECONFIG:-/etc/kubernetes/admin.conf}"
   host="${KUBEOPS_HOSTNAME:-$(hostname -f 2>/dev/null || hostname || echo unknown)}"
   cni_ns="${KUBEOPS_CNI_NAMESPACE:-kubeops-cni}"
+
+  # Platform progress:
+  # - Primary deploys operators and writes /var/lib/kubeops-platform-installed
+  # - Secondaries only preload images (images-loaded marker); they must NOT wait
+  #   forever for the install marker (that caused Monitor stuck at platform 90%).
+  want_platform=false
+  platform_ok=false
+  bootstrap_role="${KUBEOPS_BOOTSTRAP:-secondary}"
+  if [ "$bootstrap_role" = "primary" ]; then
+    if [ -f /etc/kubeops/install-platform ] || [ "${KUBEOPS_INSTALL_PLATFORM:-0}" = "1" ]; then
+      want_platform=true
+    fi
+    if [ -f /var/lib/kubeops-platform-installed ]; then
+      platform_ok=true
+    fi
+  else
+    # Secondary CP: local platform work is preload-only (when Ignition injected it).
+    if [ -f /etc/kubeops/install-platform ]; then
+      want_platform=true
+      if [ -f /var/lib/kubeops-platform-images-loaded ] \
+        || [ -f /var/lib/kubeops-platform-installed ]; then
+        platform_ok=true
+      fi
+    else
+      # Env may say INSTALL_PLATFORM=1 but this node has no unit/flag (older Ignition).
+      # Do not hold Ready — deploy is primary-only.
+      want_platform=false
+      platform_ok=false
+    fi
+  fi
 
   kubelet_ok=false
   apiserver_ok=false
@@ -83,16 +117,36 @@ if [ -f /var/lib/k8s-bootstrapped ]; then
   fi
 
   if [ "$node_ready" = "true" ] && [ "$apiserver_ok" = "true" ]; then
-    phase=ready
-    percent=100
-    detail="Node Ready — API healthy (systemd)"
+    if [ "$want_platform" = "true" ] && [ "$platform_ok" != "true" ]; then
+      phase=platform
+      percent=90
+      if [ "$bootstrap_role" = "primary" ]; then
+        detail="Node Ready — installing kubeops-platform"
+      else
+        detail="Node Ready — preloading kubeops-platform images"
+      fi
+      if systemctl is-active --quiet kubeops-platform.service 2>/dev/null; then
+        percent=92
+        detail="kubeops-platform.service running"
+      fi
+    else
+      phase=ready
+      percent=100
+      if [ "$bootstrap_role" = "primary" ] && [ "$want_platform" = "true" ]; then
+        detail="Node Ready — kubeops-platform installed"
+      elif [ "$want_platform" = "true" ]; then
+        detail="Node Ready — platform images preloaded"
+      else
+        detail="Node Ready — API healthy (systemd)"
+      fi
+    fi
   elif [ "$apiserver_ok" = "true" ] && [ "$cni_ok" = "false" ]; then
     phase=cni
     percent=80
     detail="API up — waiting for CNI pods in ${cni_ns}"
   elif [ "$apiserver_ok" = "true" ]; then
     phase=dns
-    percent=90
+    percent=88
     detail="API up — waiting for Node Ready"
   else
     phase=dns
@@ -100,8 +154,15 @@ if [ -f /var/lib/k8s-bootstrapped ]; then
     detail="Bootstrap marker present — API not ready yet"
   fi
 
-  export KUBEOPS_PROGRESS_CONDITIONS="{\"kubelet\":${kubelet_ok},\"apiserver\":${apiserver_ok},\"etcd\":${etcd_ok},\"cni_pods\":${cni_ok},\"node_ready\":${node_ready}}"
+  export KUBEOPS_PROGRESS_CONDITIONS="{\"kubelet\":${kubelet_ok},\"apiserver\":${apiserver_ok},\"etcd\":${etcd_ok},\"cni_pods\":${cni_ok},\"node_ready\":${node_ready},\"platform\":${platform_ok}}"
   "$REPORT" "$phase" "$percent" "$detail"
+  exit 0
+fi
+
+# Platform unit may still be running after bootstrap marker exists (handled above).
+# Also surface active platform install before bootstrap marker race.
+if systemctl is-active --quiet kubeops-platform.service 2>/dev/null; then
+  "$REPORT" platform 93 "kubeops-platform.service running"
   exit 0
 fi
 

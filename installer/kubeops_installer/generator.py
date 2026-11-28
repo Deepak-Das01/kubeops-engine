@@ -18,6 +18,7 @@ from .security import generate_api_token
 PACKAGE_DIR = Path(__file__).resolve().parent
 PREPARE_SCRIPT = PACKAGE_DIR / "prepare-k8s-node.sh"
 BOOTSTRAP_SCRIPT = PACKAGE_DIR / "bootstrap-cluster.sh"
+PLATFORM_INSTALL_SCRIPT = PACKAGE_DIR / "install-kubeops-platform.sh"
 REPORT_PROGRESS_SCRIPT = PACKAGE_DIR / "report-progress.sh"
 PROGRESS_AGENT_SCRIPT = PACKAGE_DIR / "kubeops-telemetry-agent.sh"
 INSTALLER_ROOT = PACKAGE_DIR.parent
@@ -157,6 +158,7 @@ def render_cluster_env(
     if bootstrap_role != "primary":
         token = ""
         cert_key = ""
+    cp_hosts = [n.hostname for n in spec.nodes if n.role == "control-plane"]
     lines = [
         f"KUBEOPS_AUTO_BOOTSTRAP={auto}",
         f"KUBEOPS_ROLE={role}",
@@ -179,6 +181,12 @@ def render_cluster_env(
         # Single-quote JSON so `set -a; . cluster.env` does not break on "keys"
         f"KUBEOPS_ARTIFACT_CHECKSUMS='{checksums_json}'",
         "KUBEOPS_REQUIRE_JOIN_CA_HASH=1",
+        f"KUBEOPS_INSTALL_PLATFORM={'1' if spec.install_kubeops_platform else '0'}",
+        "KUBEOPS_PLATFORM_AUTH_MODE=oidc",
+        # Platform deploy waits until this many CP nodes are Ready
+        f"KUBEOPS_EXPECTED_CONTROL_PLANES={len(cp_hosts)}",
+        f"KUBEOPS_CP_HOSTNAMES={','.join(cp_hosts)}",
+        f"KUBEOPS_UNTAINT_CONTROL_PLANES={'1' if spec.untaint_control_planes else '0'}",
     ]
     # Progress URL for CP telemetry (derived from join-info base)
     if role == "control-plane" and spec.join_info_url:
@@ -204,6 +212,7 @@ def render_butane(
     keys_yaml = "\n".join(f'        - "{_yaml_escape(k)}"' for k in spec.ssh_keys)
     script_b64 = _b64(_load_prepare_script(spec.k8s_version))
     bootstrap_b64 = _b64(BOOTSTRAP_SCRIPT.read_text(encoding="utf-8"))
+    platform_b64 = _b64(PLATFORM_INSTALL_SCRIPT.read_text(encoding="utf-8"))
     report_b64 = _b64(REPORT_PROGRESS_SCRIPT.read_text(encoding="utf-8"))
     agent_b64 = _b64(PROGRESS_AGENT_SCRIPT.read_text(encoding="utf-8"))
 
@@ -252,6 +261,50 @@ def render_butane(
         TimeoutStartSec=0
         Restart=on-failure
         RestartSec=30
+        [Install]
+        WantedBy=multi-user.target
+"""
+
+    # Platform: all CPs preload images; primary deploys only after ALL CPs Ready
+    platform_files = ""
+    platform_unit = ""
+    if spec.install_kubeops_platform and role == "control-plane":
+        platform_files = f"""
+    - path: /etc/kubeops/install-platform
+      mode: 0644
+      contents:
+        inline: "1"
+    - path: /etc/containers/registries.conf.d/999-kubeops-unqualified.conf
+      mode: 0644
+      contents:
+        inline: |
+          unqualified-search-registries = ["localhost", "docker.io"]
+          short-name-mode = "permissive"
+    - path: /usr/local/bin/install-kubeops-platform.sh
+      mode: 0755
+      contents:
+        source: data:text/plain;base64,{platform_b64}
+"""
+        # Secondaries stop after image preload (no install marker).
+        # Primary also requires !/var/lib/kubeops-platform-installed.
+        platform_unit = """
+    - name: kubeops-platform.service
+      enabled: true
+      contents: |
+        [Unit]
+        Description=KubeOps Platform (preload images; primary deploys after all CPs Ready)
+        After=network-online.target kubeops-bootstrap.service
+        Wants=network-online.target
+        Requires=kubeops-bootstrap.service
+        ConditionPathExists=/etc/kubeops/install-platform
+        ConditionPathExists=/var/lib/k8s-bootstrapped
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/usr/local/bin/install-kubeops-platform.sh
+        TimeoutStartSec=0
+        Restart=on-failure
+        RestartSec=60
         [Install]
         WantedBy=multi-user.target
 """
@@ -352,7 +405,7 @@ storage:
       mode: 0755
       contents:
         source: data:text/plain;base64,{bootstrap_b64}
-{progress_files}systemd:
+{platform_files}{progress_files}systemd:
   units:
     - name: prepare-k8s-node.service
       enabled: true
@@ -370,7 +423,7 @@ storage:
         RestartSec=20
         [Install]
         WantedBy=multi-user.target
-{bootstrap_unit}{progress_units}    - name: zincati.service
+{bootstrap_unit}{platform_unit}{progress_units}    - name: zincati.service
       mask: true
 """
 
@@ -391,6 +444,14 @@ def compile_butane(bu_text: str, butane_bin: str = "butane") -> str:
 def _install_hints(spec: ClusterSpec, serve_base: str, *, api_token: str) -> str:
     q = f"?token={api_token}" if api_token else ""
     lines = [
+        (
+            "KubeOps Platform: ENABLED — every CP preloads images; primary deploys via kubeops-platform.service "
+            "after bootstrap (console :30443)."
+            if spec.install_kubeops_platform
+            else "KubeOps Platform: disabled (normal cluster only)."
+        ),
+    ]
+    lines += [
         "KubeOps Engine — Ignition install hints (production auth enabled)",
         f"CNI: {spec.cni} (namespace kubeops-cni)",
         f"DNS: kubeops-dns",
@@ -450,6 +511,10 @@ def generate(
     token, cert_key = make_bootstrap_secrets()
     api_token = (spec.api_token or "").strip() or generate_api_token()
     spec.api_token = api_token
+    if spec.install_kubeops_platform:
+        from .platform_bundle import ensure_platform_bundle
+
+        ensure_platform_bundle()
     checksums = load_checksums(spec.k8s_version)
     checksums_json = json.dumps(checksums, separators=(",", ":"))
 
@@ -482,6 +547,8 @@ def generate(
         "join_info_url": spec.join_info_url,
         "artifact_base_url": spec.artifact_base_url,
         "bootstrap_token_ttl": spec.bootstrap_token_ttl,
+        "install_kubeops_platform": spec.install_kubeops_platform,
+        "untaint_control_planes": spec.untaint_control_planes,
         "bootstrap_token": "[redacted]",
         "certificate_key": "[redacted]",
         "api_token_set": bool(api_token),

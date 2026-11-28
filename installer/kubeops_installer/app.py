@@ -61,6 +61,8 @@ class GenerateRequest(BaseModel):
     join_info_url: str | None = None
     artifact_base_url: str | None = None
     bootstrap_token_ttl: str = "24h"
+    install_kubeops_platform: bool = False
+    untaint_control_planes: bool = False
 
 
 class JoinInfo(BaseModel):
@@ -387,6 +389,10 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
             api_token = _ensure_host_api_token()
             if req.auto_bootstrap:
                 ensure_artifacts(req.k8s_version)
+            if req.install_kubeops_platform:
+                from .platform_bundle import ensure_platform_bundle
+
+                ensure_platform_bundle()
             spec = ClusterSpec(
                 cluster_name=req.cluster_name or "cluster",
                 cni=req.cni,  # type: ignore[arg-type]
@@ -401,6 +407,8 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 artifact_base_url=artifact_url if req.auto_bootstrap else None,
                 api_token=api_token or None,
                 bootstrap_token_ttl=req.bootstrap_token_ttl,
+                install_kubeops_platform=req.install_kubeops_platform,
+                untaint_control_planes=req.untaint_control_planes,
             )
             if req.auto_bootstrap and JOIN_INFO_PATH.is_file():
                 JOIN_INFO_PATH.unlink(missing_ok=True)
@@ -429,6 +437,8 @@ def create_app(serve_dir: Path | None = None) -> FastAPI:
                 "cni": spec.cni,
                 "pod_cidr": spec.pod_cidr,
                 "auto_bootstrap": spec.auto_bootstrap,
+                "install_kubeops_platform": spec.install_kubeops_platform,
+                "untaint_control_planes": spec.untaint_control_planes,
                 "control_plane_endpoint": spec.control_plane_endpoint,
                 "join_info_url": spec.join_info_url,
                 "artifact_base_url": spec.artifact_base_url,

@@ -75,6 +75,10 @@ class ClusterSpec(BaseModel):
     api_token: str | None = None
     # kubeadm bootstrap token TTL (seconds). Default 24h. Use 0 only for break-glass.
     bootstrap_token_ttl: str = "24h"
+    # After HA/SNO bootstrap, install kubeops-platform (console + operators) on primary CP
+    install_kubeops_platform: bool = False
+    # Remove control-plane NoSchedule taint so workloads can schedule on CPs (CP-only labs)
+    untaint_control_planes: bool = False
 
     @field_validator("cluster_name")
     @classmethod
@@ -213,4 +217,9 @@ class ClusterSpec(BaseModel):
                     "use a finite TTL (e.g. 24h) or set KUBEOPS_ALLOW_TOKEN_TTL_ZERO=1"
                 )
             self.bootstrap_token_ttl = ttl
+        if self.install_kubeops_platform and not self.auto_bootstrap:
+            raise ValueError(
+                "install_kubeops_platform requires auto_bootstrap "
+                "(platform installs after kubeadm on the primary CP)"
+            )
         return self

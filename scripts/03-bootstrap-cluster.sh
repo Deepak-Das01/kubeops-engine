@@ -52,6 +52,33 @@ for pair in "cp1:$CP" "w1:$W1" "w2:$W2"; do
   wait_prepared "$ip" "$name"
 done
 
+# CRI-O default bridge (cni0 / 10.85.0.0/16) races Flannel's cni0 / pod CIDR.
+clear_crio_default_cni0_remote() {
+  local ip="$1"
+  ssh $SSH_OPTS "core@${ip}" 'sudo bash -s' <<'EOS'
+set -euo pipefail
+mkdir -p /etc/systemd/system/crio.service.d
+cat > /etc/systemd/system/crio.service.d/20-no-default-cni0.conf <<'EOF'
+[Service]
+ExecStartPre=-/bin/rm -f /etc/cni/net.d/100-crio-bridge.conflist /etc/cni/net.d/11-crio-ipv4-bridge.conflist /etc/cni/net.d/87-podman-bridge.conflist
+EOF
+rm -f /etc/cni/net.d/100-crio-bridge.conflist \
+      /etc/cni/net.d/11-crio-ipv4-bridge.conflist \
+      /etc/cni/net.d/87-podman-bridge.conflist 2>/dev/null || true
+if ip -4 addr show cni0 2>/dev/null | grep -qE 'inet 10\.85\.'; then
+  ip link set cni0 down 2>/dev/null || true
+  ip link delete cni0 2>/dev/null || true
+  rm -rf /var/lib/cni/networks/crio
+fi
+systemctl daemon-reload || true
+EOS
+}
+
+echo "=== clear CRI-O default cni0/10.85 on all nodes ==="
+for ip in $CP $W1 $W2; do
+  clear_crio_default_cni0_remote "$ip"
+done
+
 echo "=== kubeadm init on cp1 (CRI-O) ==="
 ssh $SSH_OPTS core@$CP "sudo /usr/local/bin/kubeadm init \
   --apiserver-advertise-address=${CP} \
@@ -80,12 +107,14 @@ for i in $(seq 1 60); do
 done
 
 echo "=== install Flannel ==="
+clear_crio_default_cni0_remote "$CP"
 kubectl apply -f https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml
 
 echo "=== join workers ==="
 JOIN_CMD=$(ssh $SSH_OPTS core@$CP 'sudo /usr/local/bin/kubeadm token create --print-join-command')
 echo "join: $JOIN_CMD"
 for ip in $W1 $W2; do
+  clear_crio_default_cni0_remote "$ip"
   ssh $SSH_OPTS "core@${ip}" "sudo $JOIN_CMD --cri-socket=${CRI_SOCK}"
 done
 

@@ -14,7 +14,7 @@
     <aside class="sidebar" id="sidebar" aria-label="Main menu">
       <div class="sidebar-brand">
         <div class="sidebar-title">KubeOps <span>Engine</span></div>
-        <p class="sidebar-version">stable <strong>1.2.0</strong></p>
+        <p class="sidebar-version">stable <strong>1.2.2</strong></p>
         <p class="sidebar-tagline">Zero-touch FCOS Ignition for CRI-O, kubeadm, and Calico clusters.</p>
       </div>
       <nav class="side-nav">
@@ -64,6 +64,24 @@
           <label>Bootstrap token TTL
             <input id="bootstrapTokenTtl" type="text" value="24h" placeholder="24h" />
           </label>
+          <div class="toggle-field">
+            <span class="toggle-label">Install KubeOps Platform</span>
+            <p class="toggle-hint">When on, every CP preloads platform images; primary waits until all control-planes are Ready, then installs console + operators. Off = normal cluster only.</p>
+            <label class="toggle" for="installPlatform">
+              <input type="checkbox" id="installPlatform" />
+              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+              <span class="toggle-state" id="installPlatformState">Off</span>
+            </label>
+          </div>
+          <div class="toggle-field">
+            <span class="toggle-label">Untaint control-planes</span>
+            <p class="toggle-hint">When on, removes <code>node-role.kubernetes.io/control-plane:NoSchedule</code> after bootstrap so workloads (including platform pods) can schedule on CP nodes. Keep off if you have workers and want CPs dedicated.</p>
+            <label class="toggle" for="untaintControlPlanes">
+              <input type="checkbox" id="untaintControlPlanes" />
+              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+              <span class="toggle-state" id="untaintControlPlanesState">Off</span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -100,6 +118,9 @@
         <h2>ISO Creation</h2>
         <p class="hint">Build per-node Fedora CoreOS live ISOs with Ignition embedded. Default install disk is <strong>auto</strong> — at boot the ISO picks the largest non-removable disk (≥20&nbsp;GiB). Override with a fixed <code>/dev/…</code> only if you know the layout. Keep the installer up for artifacts + join-info. Treat ISOs as secrets.</p>
         <div class="grid-2">
+          <label>API token
+            <input id="isoApiToken" type="password" autocomplete="off" spellcheck="false" placeholder="from Generate (or /etc/kubeops/installer.env)" />
+          </label>
           <label>Generate run
             <select id="isoRun"></select>
           </label>
@@ -126,7 +147,7 @@
     <div class="page" id="page-monitor" data-page="monitor" hidden>
       <div class="panel progress-panel" id="progressPanel">
         <h2>Control-plane progress</h2>
-        <p class="hint">Live timeline for CP nodes. Starts at <code>pending</code>; flips to <code>ignition_fetched</code> when the ISO downloads Ignition, then guest reporters refine phases through Ready.</p>
+        <p class="hint">Live timeline for CP nodes. Starts at <code>pending</code>; flips to <code>ignition_fetched</code> when the ISO downloads Ignition, then guest reporters refine phases through Ready. With <strong>Install KubeOps Platform</strong> on, primary holds at <code>platform</code> until <em>all</em> control-planes are Ready, then installs console/operators (~90–99%) and finishes at <code>ready</code> 100%.</p>
         <div class="progress-empty" id="progressEmpty">No progress yet — generate Ignition configs, then boot control-plane nodes. Heartbeats appear here automatically.</div>
         <div class="progress-list" id="progressList"></div>
       </div>

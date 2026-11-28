@@ -98,13 +98,40 @@ ensure_crio_watchdog_off() {
 [Service]
 WatchdogSec=0
 EOF
-  systemctl daemon-reload || true
+}
+
+# Durable guard: CRI-O package may reinstall 100-crio-bridge.conflist (cni0/10.85).
+# That races Flannel/Calico which also use bridge name cni0 for the pod CIDR.
+ensure_crio_no_default_cni0_unit() {
+  mkdir -p /etc/systemd/system/crio.service.d
+  cat > /etc/systemd/system/crio.service.d/20-no-default-cni0.conf <<'EOF'
+[Service]
+ExecStartPre=-/bin/rm -f /etc/cni/net.d/100-crio-bridge.conflist /etc/cni/net.d/11-crio-ipv4-bridge.conflist /etc/cni/net.d/87-podman-bridge.conflist
+EOF
+}
+
+clear_crio_default_cni0() {
+  ensure_crio_no_default_cni0_unit
+  rm -f /etc/cni/net.d/100-crio-bridge.conflist \
+        /etc/cni/net.d/11-crio-ipv4-bridge.conflist \
+        /etc/cni/net.d/87-podman-bridge.conflist 2>/dev/null || true
+  # Only tear down cni0 when it still holds CRI-O's default range — never a
+  # healthy Flannel (10.244) / Calico pod-CIDR bridge.
+  if ip -4 addr show cni0 2>/dev/null | grep -qE 'inet 10\.85\.'; then
+    echo "removing CRI-O default cni0 (10.85.0.0/16) so cluster CNI can own the bridge"
+    ip link set cni0 down 2>/dev/null || true
+    ip link delete cni0 2>/dev/null || true
+    rm -rf /var/lib/cni/networks/crio
+  fi
 }
 
 wait_crio() {
   ensure_crio_watchdog_off
+  ensure_crio_no_default_cni0_unit
+  systemctl daemon-reload || true
   local i
   for i in $(seq 1 180); do
+    clear_crio_default_cni0
     if systemctl is-active --quiet crio && [ -S /var/run/crio/crio.sock ]; then
       if crictl version >/dev/null 2>&1; then
         return 0
@@ -244,6 +271,8 @@ install_cni() {
   export KUBECONFIG=/etc/kubernetes/admin.conf
   local i
   local cni_ns="${KUBEOPS_CNI_NAMESPACE:-kubeops-cni}"
+  # Ensure CRI-O default cni0/10.85 is gone before Flannel/Calico claim cni0
+  clear_crio_default_cni0
   for i in $(seq 1 60); do
     if kubectl get --raw=/readyz >/dev/null 2>&1; then
       break
@@ -461,6 +490,7 @@ bootstrap_primary() {
   kubeops_progress init 55 "primary kubeadm init starting"
 
   mkdir -p /var/lib/kubelet/volumeplugins /root/.kube
+  clear_crio_default_cni0
   pull_images
 
   local init_args=(
@@ -488,6 +518,7 @@ bootstrap_primary() {
     kubeops_progress init $((55 + attempt)) "kubeadm init retry ${attempt}"
     kubeadm reset -f >/dev/null 2>&1 || true
     rm -rf /etc/cni/net.d/* /var/lib/etcd/* 2>/dev/null || true
+    clear_crio_default_cni0
     mkdir -p /var/lib/kubelet/volumeplugins
     sleep $((attempt * 5))
     if [ "$attempt" = "5" ]; then
@@ -510,6 +541,7 @@ bootstrap_primary() {
 
   kubeops_progress cni 70 "installing CNI into kubeops-cni"
   install_cni
+  clear_crio_default_cni0
   kubeops_progress dns 80 "relocating CoreDNS to kubeops-dns"
   relocate_coredns
 
@@ -579,8 +611,10 @@ bootstrap_join() {
   if [ "$KUBEOPS_ROLE" = "control-plane" ]; then
     kubeops_progress joining 55 "control-plane kubeadm join starting"
   fi
+  clear_crio_default_cni0
   for attempt in 1 2 3 4 5; do
     wait_crio
+    clear_crio_default_cni0
     if kubeadm "${join_args[@]}"; then
       break
     fi
@@ -588,6 +622,7 @@ bootstrap_join() {
     kubeops_progress joining $((55 + attempt)) "kubeadm join retry ${attempt}"
     kubeadm reset -f >/dev/null 2>&1 || true
     rm -rf /etc/cni/net.d/* 2>/dev/null || true
+    clear_crio_default_cni0
     mkdir -p /var/lib/kubelet/volumeplugins
     sleep $((attempt * 5))
     if [ "$attempt" = "5" ]; then
@@ -606,6 +641,7 @@ bootstrap_join() {
 wait_prepared
 kubeops_progress prepared 50 "prepare marker present — starting bootstrap"
 wait_crio
+clear_crio_default_cni0
 
 case "$KUBEOPS_BOOTSTRAP" in
   primary)
@@ -623,6 +659,11 @@ esac
 touch "$MARKER"
 remove_legacy_telemetry_static_pod
 if [ "${KUBEOPS_ROLE:-}" = "control-plane" ]; then
-  kubeops_progress ready 95 "bootstrap complete — waiting for Node Ready"
+  if [ "${KUBEOPS_INSTALL_PLATFORM:-0}" = "1" ] || [ -f /etc/kubeops/install-platform ]; then
+    # Hold under 100% so Monitor Host shows platform install as the final stretch
+    kubeops_progress platform 88 "bootstrap complete — starting kubeops-platform"
+  else
+    kubeops_progress ready 95 "bootstrap complete — waiting for Node Ready"
+  fi
 fi
 echo "bootstrap complete"

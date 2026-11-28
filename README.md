@@ -1,6 +1,6 @@
 # KubeOps Engine
 
-**Product version:** **1.2.0** (stable)  
+**Product version:** **1.2.2** (stable)  
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
@@ -65,7 +65,7 @@ kubeops-engine/
 ├── install-installer.sh           # One-shot host installer bootstrap (venv + systemd)
 ├── k8snet.xml                     # Libvirt NAT network definition
 ├── installer/                     # Product core: GUI + CLI + API + scripts embedded in Ignition
-│   ├── pyproject.toml             # Package kubeops-installer 1.2.0
+│   ├── pyproject.toml             # Package kubeops-installer 1.2.2
 │   │                              #   entrypoints: kubeops-ignition · kubeops-install
 │   ├── requirements.txt
 │   ├── static/                    # Web UI
@@ -106,7 +106,7 @@ kubeops-engine/
 
 | Item | Detail |
 |------|--------|
-| Package | `kubeops-installer` **1.2.0** |
+| Package | `kubeops-installer` **1.2.2** |
 | Preferred start | **systemd** `kubeops-installer.service` via `kubeops-install` / `install-installer.sh` |
 | Manual start | `python -m kubeops_installer` or `kubeops-ignition serve` |
 | Bind / port | `KUBEOPS_BIND` (default `0.0.0.0`) · `KUBEOPS_PORT` (default **8787**) |
@@ -150,7 +150,8 @@ Controls the **host** installer systemd service (not guest nodes).
 | `kubeops-install start` | yes | `systemctl start kubeops-installer` |
 | `kubeops-install stop` | yes | `systemctl stop kubeops-installer` |
 | `kubeops-install status` | no | Unit state, PID, bind, HTTP `/api/health`, artifacts, progress |
-| `kubeops-install version` | no | Print package version (`1.2.0`) |
+| `kubeops-install restart` | root | Reinstall package into venv, refresh unit, restart — aligns running API with on-disk configs |
+| `kubeops-install version` | no | Print package version (`1.2.2`) |
 
 **One-shot bootstrap (recommended from a clean checkout):**
 
@@ -171,6 +172,7 @@ kubeops-install status
 kubeops-install version
 sudo kubeops-install stop
 sudo kubeops-install start
+sudo kubeops-install restart   # reinstall package + refresh unit + restart (align configs)
 journalctl -u kubeops-installer -f
 # token / bind / port:
 sudo cat /etc/kubeops/installer.env
@@ -366,6 +368,7 @@ Runs once (unless incomplete), logs to `/var/log/kubeops-prepare.log`.
 | Policy | Distro `policy.json` only — **never** `insecureAcceptAnything` fallback |
 | kubelet unit | systemd unit + kubeadm drop-in |
 | Hardening | **CRI-O `WatchdogSec=0`** (watchdog trips before CNI exists) |
+| CNI race guard | Remove CRI-O default `100-crio-bridge` (`cni0` / `10.85.0.0/16`) + systemd `ExecStartPre` so Flannel/Calico can own `cni0` |
 | Downloads | Curl with retries (5 attempts × URL, plus curl `--retry`) |
 | Marker | `/var/lib/k8s-node-prepared` |
 
@@ -379,6 +382,7 @@ Logs to `/var/log/kubeops-bootstrap.log`.
 | Primary | `kubeadm init` with `--upload-certs`, finite `--token-ttl` (default 24h), advertise IP, pod CIDR, CRI-O |
 | Retries | Init/join up to **5** attempts with `kubeadm reset` between failures |
 | Flexvolume | Remap controller-manager hostPath → `/var/lib/kubelet/volumeplugins` (FCOS-safe) |
+| CNI race guard | `clear_crio_default_cni0` before init/join/CNI/CoreDNS (tears down `10.85` `cni0` only) |
 | CNI | Apply into **`kubeops-cni`** + default-deny NetworkPolicy |
 | DNS | Relocate CoreDNS only after new Deployment Ready; preserve `kube-dns` ClusterIP in **`kubeops-dns`** |
 | Publish | Authenticated `PUT` join-info (token, cert key, **required** CA hash, endpoint) |
@@ -501,15 +505,17 @@ With auto-bootstrap Ignition, **prefer GUI generate + systemd installer**; `03-b
 
 ### Control-plane progress (dashboard)
 
-After generate, the UI **Progress** panel lists each CP as `pending`. The installer learns install started when the live ISO fetches `/ign/<host>.ign` (`ignition_fetched`). Guests then report via **systemd only** (no busybox static pod):
+After generate, the UI **Monitor Host** panel lists each CP as `pending`. The installer learns install started when the live ISO fetches `/ign/<host>.ign` (`ignition_fetched`). Guests then report via **systemd only** (no busybox static pod):
 
 | Phase source | Mechanism |
 |--------------|-----------|
 | Prepare / bootstrap hooks | `report-progress.sh` → PUT with `source: guest-script` |
 | Continuous agent | `kubeops-telemetry.timer` → `kubeops-telemetry-agent.sh` every ~15s |
-| Post-bootstrap | Host `kubectl` via node advertise IP (not VIP) for Ready / API / etcd / CNI conditions · `source: systemd` |
+| Post-bootstrap | Host `kubectl` via node advertise IP (not VIP) for Ready / API / etcd / CNI / platform conditions · `source: systemd` |
 
-API (auth required): `GET|DELETE /api/cluster/progress`, `PUT|POST /api/cluster/nodes/{hostname}/progress`. Keep `:8787` up for the whole window (`kubeops-install status` to verify).
+**Platform phase (Monitor Host):** only the **primary** waits for `/var/lib/kubeops-platform-installed` before `ready 100%`. **Secondaries** preload images (`/var/lib/kubeops-platform-images-loaded`) and go to `ready` when the node is Ready — they do not wait for the primary install marker (avoids stuck `platform 90%` / `platform:off`).
+
+API (auth required): `GET|DELETE /api/cluster/progress`, `PUT|POST /api/cluster/nodes/{hostname}/progress`. Keep `:8787` up for the whole window (`kubeops-install status` / `sudo kubeops-install restart` to verify).
 
 ---
 
@@ -658,6 +664,7 @@ Day-2 control:
 ```bash
 sudo kubeops-install start
 sudo kubeops-install stop
+sudo kubeops-install restart
 kubeops-install status
 journalctl -u kubeops-installer -f
 ```
@@ -829,8 +836,8 @@ Guest `cluster.env` keys include:
 | Butane document | variant `fcos` · version `1.5.0` |
 | Pause image | `registry.k8s.io/pause:3.10` |
 | Python | ≥ 3.10 |
-| Installer package | **1.2.0** (stable) |
-| FastAPI app | **1.2.0** |
+| Installer package | **1.2.2** (stable) |
+| FastAPI app | **1.2.2** |
 
 ---
 
@@ -918,4 +925,12 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 
 ## 15. License / project status
 
-Stable release **1.2.0** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation** (`kubeops-ignition iso build`, auto disk pick), HAProxy VIP helpers, and **systemd-only** CP progress on the installer dashboard. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+Stable release **1.2.2** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation** (`kubeops-ignition iso build`, auto disk pick), HAProxy VIP helpers, and **systemd-only** CP progress on the installer dashboard. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+
+### 1.2.2 highlights
+
+- **CNI race guard** — drop CRI-O default `cni0`/`10.85.0.0/16` (`100-crio-bridge`) before Flannel/Calico; durable `crio.service.d/20-no-default-cni0.conf`
+- **Platform on all CPs** — every control-plane preloads kubeops-platform images; primary deploys only after all expected CPs are Ready
+- **Untaint toggle** — optional Cluster UI / `--untaint-control-planes` to remove CP `NoSchedule` for workloads
+- **Monitor Host telemetry** — secondaries no longer stuck at `platform 90%` waiting for the primary-only install marker
+- **`kubeops-install restart`** — reinstall package into venv, refresh unit, restart (aligns running API with on-disk configs)
