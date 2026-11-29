@@ -292,10 +292,9 @@
 
   document.getElementById("addNode").addEventListener("click", () => addNode());
 
-  // defaults: 3 control planes (HA lab)
-  addNode("control01.kubeops.com", "control-plane", "192.168.200.100");
-  addNode("control02.kubeops.com", "control-plane", "192.168.200.110");
-  addNode("control03.kubeops.com", "control-plane", "192.168.200.120");
+  // Start with a single blank control-plane row (no hard-coded lab IPs).
+  // Lab network / last generate can prefill via refreshIgnitionFromLabNet().
+  addNode("", "control-plane", "");
   syncCidrPlaceholder();
 
   function formatApiError(data) {
@@ -318,7 +317,57 @@
   if (locHost && locHost !== "127.0.0.1" && locHost !== "localhost") {
     hostInput.value = locHost;
   } else {
+    // Prefer libvirt gateway when opened via localhost; Lab network may override.
     hostInput.value = "192.168.200.1";
+  }
+
+  const cpEndpointEl = document.getElementById("cpEndpoint");
+  if (cpEndpointEl) {
+    cpEndpointEl.addEventListener("input", () => {
+      cpEndpointEl.dataset.touched = cpEndpointEl.value.trim() ? "1" : "";
+    });
+  }
+
+  async function refreshIgnitionFromLabNet() {
+    if (!apiToken()) return;
+    try {
+      const res = await fetch("/api/lab-network", { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return;
+      const enabled = (data.hosts || []).filter(
+        (h) => h.enabled && h.hostname && h.ip
+      );
+      if (enabled.length && nodesEl && !nodesEl.querySelector(".hostname")?.value) {
+        nodesEl.innerHTML = "";
+        enabled.forEach((h) =>
+          addNode(h.hostname, h.role || "control-plane", h.ip)
+        );
+      }
+      if (data.vip && document.getElementById("labVip")) {
+        document.getElementById("labVip").value = data.vip;
+      }
+      if (data.gateway && document.getElementById("labGw")) {
+        document.getElementById("labGw").value = data.gateway;
+      }
+      // HA: suggest VIP:6443. SNO (1 CP): leave CPE blank so API uses node IP.
+      if (cpEndpointEl && !cpEndpointEl.dataset.touched) {
+        if (enabled.length > 1 && data.vip) {
+          cpEndpointEl.value = `${data.vip}:6443`;
+        } else if (enabled.length <= 1) {
+          cpEndpointEl.value = "";
+        }
+      }
+      if (
+        data.gateway &&
+        hostInput &&
+        (!hostInput.value || hostInput.value === "192.168.200.1") &&
+        (locHost === "127.0.0.1" || locHost === "localhost" || !locHost)
+      ) {
+        hostInput.value = data.gateway;
+      }
+    } catch (_) {
+      /* ignore */
+    }
   }
 
   document.getElementById("wizard").classList.add("active");
@@ -474,15 +523,14 @@
       if (data.api_token) {
         setApiToken(data.api_token);
       }
+      const ln = data.lab_network || {};
+      const lnOk = ln.ok !== false && ln.applied !== false;
       const lnMsg =
-        data.lab_network && data.lab_network.message
-          ? data.lab_network.message
-          : data.lab_network
-            ? "Lab network synced from Ignition nodes"
-            : "";
+        ln.message ||
+        (data.lab_network ? "Lab network synced from Ignition nodes" : "");
       showStatus(
         `Generated ${data.id}\ncluster=${data.cluster_name || clusterName}\nCNI=${data.cni} podCIDR=${data.pod_cidr}\nauto=${data.auto_bootstrap} platform=${data.install_kubeops_platform ? "on" : "off"}${data.install_kubeops_platform ? " @" + (data.platform_version || "latest") : ""} untaint=${data.untaint_control_planes ? "on" : "off"} endpoint=${data.control_plane_endpoint || "-"}\nartifacts=${data.artifact_base_url || "-"}\nauth=${data.auth_required ? "required" : "off"}\nzip=${data.zip || "-"}${lnMsg ? "\nLab network: " + lnMsg : ""}`,
-        true
+        lnOk
       );
       downloadLink.href = data.download_url;
       downloadLink.style.display = "inline-flex";
@@ -507,11 +555,12 @@
       startProgressPolling();
       if (data.lab_network && data.lab_network.hosts) {
         renderLabNet(data.lab_network);
-        if (lnMsg) showLabNetStatus(lnMsg, data.lab_network.applied !== false);
+        if (lnMsg) showLabNetStatus(lnMsg, lnOk);
       } else if (data.lab_network) {
         refreshLabNetwork();
       }
-      showPage("monitor");
+      // Stay on generate if DHCP/VIP apply failed so the warning is visible
+      if (lnOk) showPage("monitor");
     } catch (err) {
       showStatus(String(err.message || err), false);
     }
@@ -862,7 +911,7 @@
         return `<div class="kvm-vm-row" data-idx="${idx}">
           <div class="kvm-vm-head">
             <span class="host">${n.hostname}</span>
-            <span class="meta">${n.role} · VM ${n.vm_name} · ${n.ip || "dhcp"} · ${n.mac || "-"}</span>
+            <span class="meta">${n.role} · VM ${n.vm_name} · ${n.ip || "dhcp"}${n.dhcp_ip && n.dhcp_ip !== n.ip ? " (DHCP " + n.dhcp_ip + ")" : ""} · ${n.mac || "-"}${n.warning ? " · ⚠ " + n.warning : ""}</span>
           </div>
           <div class="kvm-steppers">
             <div class="kvm-step">
@@ -1299,6 +1348,16 @@
         showKvmStatus("Select an ISO run with VMs first.", false);
         return;
       }
+      const mismatches = kvmSelectedNodes.filter((n) => n.ip_mismatch || n.warning);
+      if (mismatches.length) {
+        showKvmStatus(
+          "Ignition IP ≠ live DHCP for: " +
+            mismatches.map((n) => n.hostname).join(", ") +
+            ". Apply Lab network (or re-Generate) then rebuild ISOs before Deploy.",
+          false
+        );
+        return;
+      }
       try {
         showKvmStatus("Starting VM deploy…", true);
         kvmDeployBtn.disabled = true;
@@ -1358,5 +1417,6 @@
   // Resume progress panel if a prior generate token is in this browser session
   if (apiToken()) {
     startProgressPolling();
+    refreshIgnitionFromLabNet();
   }
 })();

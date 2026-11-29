@@ -22,15 +22,18 @@ HAPROXY_CFG = Path("/etc/haproxy/haproxy.cfg")
 REPO_K8SNET = Path(__file__).resolve().parents[2] / "k8snet.xml"
 
 # Canonical immutable MAC pool (10 slots).
+# Immutable MAC pool. default_ip is only a fallback when Generate omits an IP —
+# never overwrite a node advertise IP from Ignition. Worker defaults sit at .130+
+# so they do not collide with common CP addresses (.100–.120).
 MAC_POOL: list[dict[str, str]] = [
     {"mac": "52:54:00:c1:01:01", "role": "control-plane", "default_hostname": "c01.kubeops.com", "default_ip": "192.168.200.100"},
-    {"mac": "52:54:00:c1:01:02", "role": "control-plane", "default_hostname": "c02.kubeops.com", "default_ip": "192.168.200.101"},
-    {"mac": "52:54:00:c1:01:03", "role": "control-plane", "default_hostname": "c03.kubeops.com", "default_ip": "192.168.200.102"},
-    {"mac": "52:54:00:c1:01:10", "role": "worker", "default_hostname": "w01.kubeops.com", "default_ip": "192.168.200.110"},
-    {"mac": "52:54:00:c1:01:11", "role": "worker", "default_hostname": "w02.kubeops.com", "default_ip": "192.168.200.111"},
-    {"mac": "52:54:00:c1:01:12", "role": "worker", "default_hostname": "", "default_ip": "192.168.200.112"},
-    {"mac": "52:54:00:c1:01:13", "role": "worker", "default_hostname": "", "default_ip": "192.168.200.113"},
-    {"mac": "52:54:00:c1:01:14", "role": "worker", "default_hostname": "", "default_ip": "192.168.200.114"},
+    {"mac": "52:54:00:c1:01:02", "role": "control-plane", "default_hostname": "c02.kubeops.com", "default_ip": "192.168.200.110"},
+    {"mac": "52:54:00:c1:01:03", "role": "control-plane", "default_hostname": "c03.kubeops.com", "default_ip": "192.168.200.120"},
+    {"mac": "52:54:00:c1:01:10", "role": "worker", "default_hostname": "w01.kubeops.com", "default_ip": "192.168.200.130"},
+    {"mac": "52:54:00:c1:01:11", "role": "worker", "default_hostname": "w02.kubeops.com", "default_ip": "192.168.200.131"},
+    {"mac": "52:54:00:c1:01:12", "role": "worker", "default_hostname": "", "default_ip": "192.168.200.132"},
+    {"mac": "52:54:00:c1:01:13", "role": "worker", "default_hostname": "", "default_ip": "192.168.200.133"},
+    {"mac": "52:54:00:c1:01:14", "role": "worker", "default_hostname": "", "default_ip": "192.168.200.134"},
     {"mac": "52:54:00:c1:01:04", "role": "control-plane", "default_hostname": "", "default_ip": "192.168.200.103"},
     {"mac": "52:54:00:c1:01:05", "role": "control-plane", "default_hostname": "", "default_ip": "192.168.200.104"},
 ]
@@ -672,18 +675,26 @@ def sync_lab_network_from_nodes(
         "netmask": current.get("netmask") or DEFAULT_NETMASK,
         "dhcp_start": current.get("dhcp_start") or DEFAULT_DHCP_START,
         "dhcp_end": current.get("dhcp_end") or DEFAULT_DHCP_END,
+        # Keep hypervisor VIP from Lab network / prior apply — never clobber with
+        # a node advertise IP (SNO sets control_plane_endpoint = node IP:6443).
         "vip": current.get("vip") or DEFAULT_VIP,
         "vip_prefix": int(current.get("vip_prefix") or DEFAULT_VIP_PREFIX),
         "hosts": hosts_out,
     }
-    # VIP from control-plane endpoint host when it is an IPv4
+    # Optional: adopt CPE host as VIP only when it is a host-side LB address
+    # (not equal to any node advertise IP).
     if control_plane_endpoint:
         ep = control_plane_endpoint.strip()
         host_part = ep.split("://", 1)[-1].split("/", 1)[0]
         if ":" in host_part and not host_part.startswith("["):
             host_part = host_part.rsplit(":", 1)[0]
         try:
-            model["vip"] = str(ipaddress.IPv4Address(host_part))
+            candidate = str(ipaddress.IPv4Address(host_part))
+            node_ips = {
+                h["ip"] for h in hosts_out if h.get("enabled") and h.get("ip")
+            }
+            if candidate not in node_ips:
+                model["vip"] = candidate
         except ipaddress.AddressValueError:
             pass
 
@@ -692,18 +703,23 @@ def sync_lab_network_from_nodes(
             result = apply_lab_network(model)
             result["synced_from"] = "generate"
             result["synced_nodes"] = len(nodes)
+            result["ok"] = True
             return result
         except LabNetworkError as e:
-            # Still persist desired table for the UI
-            active = _validate(model)
-            _save_state(model, active)
+            # Still persist desired table for the UI (so the form shows new IPs)
+            try:
+                active = _validate(model)
+                _save_state(model, active)
+            except LabNetworkError:
+                pass
             result = load_lab_network()
             result["synced_from"] = "generate"
             result["synced_nodes"] = len(nodes)
             result["applied"] = False
+            result["ok"] = False
             result["message"] = (
-                f"Lab network table updated from Ignition ({len(nodes)} nodes) "
-                f"but live Apply failed: {e}"
+                f"Lab network DHCP/HAProxy NOT applied after Generate: {e}. "
+                f"Fix Lab network → Apply, then rebuild ISOs / redeploy."
             )
             return result
 
@@ -713,6 +729,7 @@ def sync_lab_network_from_nodes(
     result["synced_from"] = "generate"
     result["synced_nodes"] = len(nodes)
     result["applied"] = False
+    result["ok"] = True
     result["message"] = f"Lab network table updated from Ignition ({len(nodes)} nodes)."
     return result
 
@@ -774,16 +791,26 @@ def apply_lab_network(body: dict[str, Any]) -> dict[str, Any]:
     if restart.returncode != 0:
         raise LabNetworkError(f"haproxy restart failed: {restart.stderr or restart.stdout}")
 
-    # Persist + repo template (without uuid for clean template)
+    # Persist applied XML under /etc/kubeops (do not rewrite the git checkout
+    # k8snet.xml — that fought IP changes and dirtying git pull).
     _save_state(model, active)
     try:
         template = _render_k8snet_xml(model, active, uuid="")
-        REPO_K8SNET.write_text(template, encoding="utf-8")
+        applied = Path("/etc/kubeops/k8snet-applied.xml")
+        applied.parent.mkdir(parents=True, exist_ok=True)
+        applied.write_text(template, encoding="utf-8")
+        if os.environ.get("KUBEOPS_UPDATE_REPO_K8SNET", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }:
+            REPO_K8SNET.write_text(template, encoding="utf-8")
     except OSError:
         pass
 
     result = load_lab_network()
     result["applied"] = True
+    result["ok"] = True
     result["haproxy_backends"] = cps
     msg = (
         f"Applied {NETWORK_NAME} ({len(active)} reservations) and HAProxy "

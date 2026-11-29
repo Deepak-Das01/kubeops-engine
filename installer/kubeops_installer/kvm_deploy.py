@@ -448,6 +448,16 @@ def list_deploy_plans() -> dict[str, Any]:
             ip = meta.get("ip")
             vcpus, mem, disk = _role_defaults(role)
             mac = resolve_mac(hostname, ip, reservations)
+            dhcp_ip = ""
+            for r in reservations:
+                if (r.get("mac") or "").lower() == (mac or "").lower():
+                    dhcp_ip = r.get("ip") or ""
+                    break
+                n = (r.get("name") or "").lower()
+                if n and (n == hostname.lower() or short_name(n) == short_name(hostname)):
+                    dhcp_ip = r.get("ip") or ""
+                    break
+            ip_mismatch = bool(ip and dhcp_ip and ip != dhcp_ip)
             iso_path = gen / iso_name
             nodes_meta.append(
                 {
@@ -455,6 +465,8 @@ def list_deploy_plans() -> dict[str, Any]:
                     "vm_name": short_name(hostname),
                     "role": role,
                     "ip": ip,
+                    "dhcp_ip": dhcp_ip or None,
+                    "ip_mismatch": ip_mismatch,
                     "mac": mac,
                     "iso": iso_name,
                     "iso_path": str(iso_path),
@@ -462,6 +474,12 @@ def list_deploy_plans() -> dict[str, Any]:
                     "vcpus": vcpus,
                     "memory_mb": mem,
                     "disk_gb": disk,
+                    "warning": (
+                        f"Ignition IP {ip} ≠ live DHCP {dhcp_ip} for MAC {mac} — "
+                        f"Apply Lab network / regenerate before deploy"
+                        if ip_mismatch
+                        else None
+                    ),
                 }
             )
         totals = {
@@ -701,6 +719,25 @@ def deploy_vms(
                 memory_mb=memory_mb,
                 disk_gb=disk_gb,
             )
+        )
+
+    # Block deploy when Ignition advertise IP ≠ live DHCP reservation for the MAC
+    reservations = dhcp_reservations(network)
+    mismatches: list[str] = []
+    for s in specs:
+        if not s.ip or not s.mac:
+            continue
+        dhcp_ip = ""
+        for r in reservations:
+            if (r.get("mac") or "").lower() == s.mac.lower():
+                dhcp_ip = r.get("ip") or ""
+                break
+        if dhcp_ip and dhcp_ip != s.ip:
+            mismatches.append(f"{s.hostname}: ignition={s.ip} dhcp={dhcp_ip} mac={s.mac}")
+    if mismatches:
+        raise KvmDeployError(
+            "Ignition IP does not match live k8snet DHCP (re-Generate / Apply Lab network "
+            "before Deploy): " + "; ".join(mismatches)
         )
 
     totals = {
