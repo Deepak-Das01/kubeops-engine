@@ -14,13 +14,38 @@ VENV="${INSTALLER_DIR}/.venv"
 VENV_PY="${VENV}/bin/python"
 VENV_PIP="${VENV}/bin/pip"
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "error: python3 is required" >&2
+# kubeops-installer requires-python >= 3.10 (RHEL 9 system python3 is often 3.9)
+pick_python() {
+  local cand
+  for cand in python3.12 python3.11 python3.10 python3; do
+    if command -v "${cand}" >/dev/null 2>&1 \
+      && "${cand}" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
+      echo "${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PYTHON_BIN="$(pick_python || true)"
+if [[ -z "${PYTHON_BIN}" ]]; then
+  echo "error: need Python >= 3.10 (on RHEL 9: dnf install -y python3.12)" >&2
   exit 1
 fi
 
-echo "==> creating/updating venv at ${VENV}"
-python3 -m venv "${VENV}"
+echo "==> creating/updating venv at ${VENV} (with ${PYTHON_BIN}: $(${PYTHON_BIN} --version 2>&1))"
+# Recreate when missing or when existing venv is too old (e.g. leftover 3.9 on RHEL)
+need_recreate=0
+if [[ ! -x "${VENV_PY}" ]]; then
+  need_recreate=1
+elif ! "${VENV_PY}" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
+  echo "==> existing venv Python is < 3.10 — recreating"
+  need_recreate=1
+fi
+if [[ "${need_recreate}" -eq 1 ]]; then
+  rm -rf "${VENV}"
+  "${PYTHON_BIN}" -m venv "${VENV}"
+fi
 "${VENV_PIP}" install -U pip setuptools wheel
 "${VENV_PIP}" install -e "${INSTALLER_DIR}"
 

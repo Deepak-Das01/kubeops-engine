@@ -959,7 +959,7 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 | Layer | Requirement |
 |-------|-------------|
 | Host OS | Ubuntu (scripts use `apt`); KVM/libvirt capable |
-| Host packages | qemu-kvm, libvirt, virtinst, curl, jq, python3 ≥ 3.10, butane; **Go** (≥1.22) when Install KubeOps Platform is on |
+| Host packages | qemu-kvm, libvirt, virtinst, curl, jq, python3 ≥ 3.10 (RHEL 9: `python3.12`), butane; **Go** (≥1.22) when Install KubeOps Platform is on |
 | Guests | Fedora CoreOS (live ISO install) |
 | Network | L3 reachability from VMs to installer host and VIP |
 | Multi-CP HA | HAProxy (or similar) on `control_plane_endpoint` — see §6 |

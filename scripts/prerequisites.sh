@@ -84,6 +84,14 @@ install_packages_fedora() {
     libvirt-daemon-config-network libvirt-daemon-driver-qemu \
     virt-install \
     curl jq haproxy parted xfsprogs iproute
+  # kubeops-installer requires Python >= 3.10; RHEL 9 default is 3.9
+  if $PKG install -y python3.12 2>/dev/null; then
+    $PKG install -y python3.12-pip 2>/dev/null || true
+  elif $PKG install -y python3.11 2>/dev/null; then
+    $PKG install -y python3.11-pip 2>/dev/null || true
+  else
+    warn "python3.12/3.11 not found in repos — installer venv needs Python >= 3.10"
+  fi
   # Optional / name-varies by distro release
   $PKG install -y edk2-ovmf 2>/dev/null || warn "edk2-ovmf not installed (UEFI firmware)"
   $PKG install -y genisoimage 2>/dev/null \
