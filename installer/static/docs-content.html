@@ -36,11 +36,12 @@
 
   <section id="doc-overview">
     <h2>1. Product overview</h2>
-    <p><strong>KubeOps Engine</strong> is a host-side Ignition factory and authenticated bootstrap API that installs multi control-plane Kubernetes labs on Fedora CoreOS (FCOS) guests using CRI-O and kubeadm. The Ubuntu/KVM host runs the installer; guests never require SSH for the happy-path bootstrap.</p>
+    <p><strong>KubeOps Engine</strong> is a host-side Ignition factory and authenticated bootstrap API that installs multi control-plane Kubernetes labs on Fedora CoreOS (FCOS) guests using CRI-O and kubeadm. The KVM host (Ubuntu/Debian or Fedora/RHEL family) runs the installer; guests never require SSH for the happy-path bootstrap. Use <code>scripts/prerequisites.sh</code> for multi-OS host bootstrap.</p>
     <table>
       <thead><tr><th>Attribute</th><th>Detail</th></tr></thead>
       <tbody>
         <tr><td>Product type</td><td>Zero-touch Kubernetes lab platform (KVM + FCOS)</td></tr>
+        <tr><td>Supported hosts</td><td>Ubuntu/Debian · Fedora/RHEL/Rocky/Alma (<code>scripts/prerequisites.sh</code>)</td></tr>
         <tr><td>Host role</td><td>Hypervisor + Ignition / join-info / artifact mirror — <em>not</em> a Kubernetes node</td></tr>
         <tr><td>Guest runtime</td><td>CRI-O + kubelet + kubeadm</td></tr>
         <tr><td>Default CNI</td><td>Calico v3.29.1 in namespace <code>kubeops-cni</code> (Flannel optional)</td></tr>
@@ -87,7 +88,8 @@ FCOS guests
         <tr><td><code>installer/static/</code></td><td>Web UI assets</td></tr>
         <tr><td><code>installer/artifacts/</code></td><td>Host mirror cache (gitignored)</td></tr>
         <tr><td><code>installer/output/</code></td><td>Last 3 cluster runs as <code>YYYYMMDD-name/</code> + <code>.zip</code> (older auto-deleted; gitignored)</td></tr>
-        <tr><td><code>scripts/01-host-kvm-setup.sh</code></td><td>KVM / libvirt / Butane</td></tr>
+        <tr><td><code>scripts/prerequisites.sh</code></td><td>Multi-OS host bootstrap (Ubuntu or Fedora/RHEL): KVM deps, Go, platform clone, k8snet, installer</td></tr>
+        <tr><td><code>scripts/01-host-kvm-setup.sh</code></td><td>KVM / libvirt / Butane (Debian/Ubuntu; optional disk on <code>/dev/sdb</code>)</td></tr>
         <tr><td><code>scripts/04-setup-haproxy-vip.sh</code></td><td>API VIP + HAProxy</td></tr>
         <tr><td><code>scripts/05-setup-installer-service.sh</code></td><td>Same as install-installer.sh</td></tr>
         <tr><td><code>scripts/06-install-coreos-installer.sh</code></td><td>Install host <code>coreos-installer</code> for ISO Creation</td></tr>
@@ -126,16 +128,27 @@ FCOS guests
     <h2>4. Host installation</h2>
     <h3>4.1 Prerequisites</h3>
     <ul>
-      <li>Ubuntu host with KVM/libvirt capability</li>
-      <li>python3 ≥ 3.10, curl, apt</li>
-      <li>Butane on PATH (installed by KVM setup script if missing)</li>
+      <li>KVM host: <strong>Ubuntu/Debian</strong> or <strong>Fedora/RHEL/Rocky/Alma</strong> family</li>
+      <li>Root (sudo); internet for package mirrors, Go, and git clones</li>
+      <li>python3 ≥ 3.10 (installed by <code>prerequisites.sh</code> if missing)</li>
+      <li>Butane on PATH (installed by <code>prerequisites.sh</code> / KVM setup if missing)</li>
     </ul>
-    <h3>4.2 From-scratch sequence</h3>
+    <h3>4.2 From-scratch sequence (preferred)</h3>
     <pre class="docs-pre">cd /root/kubeops-engine
-sudo ./scripts/01-host-kvm-setup.sh
+sudo ./scripts/prerequisites.sh
+# Alias: sudo ./scripts/prerequiets.sh
 sudo ./scripts/04-setup-haproxy-vip.sh
-sudo ./install-installer.sh
 kubeops-install status</pre>
+    <p><code>prerequisites.sh</code> auto-detects OS family and runs the matching package manager (<code>apt-get</code> or <code>dnf</code>/<code>yum</code>), enables <code>libvirtd</code>, installs Go + Butane when needed, clones <code>kubeops-platform</code>, defines <code>k8snet</code>, then runs <code>install-installer.sh</code>.</p>
+    <table>
+      <thead><tr><th>Env var</th><th>Default</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>KUBEOPS_LIBVIRT_DISK</code></td><td>unset</td><td>Extra disk (e.g. <code>sdb</code>) for <code>/var/lib/libvirt/images</code> — destructive; leave empty unless dedicated</td></tr>
+        <tr><td><code>SKIP_INSTALLER</code></td><td><code>0</code></td><td>Set <code>1</code> to skip systemd installer bootstrap</td></tr>
+        <tr><td><code>GO_VERSION</code></td><td><code>1.22.12</code></td><td>Go tarball when <code>go</code> is not already installed</td></tr>
+      </tbody>
+    </table>
+    <p>Debian/Ubuntu alternative (split scripts): <code>01-host-kvm-setup.sh</code> then <code>install-installer.sh</code>.</p>
     <p><code>install-installer.sh</code> creates the venv, runs <code>pip install -e ./installer</code>, links <code>kubeops-install</code> / <code>kubeops-ignition</code> into <code>/usr/local/bin</code>, writes <code>/etc/kubeops/installer.env</code>, enables <code>kubeops-installer.service</code> with <code>Restart=always</code> on port <strong>8787</strong>.</p>
     <h3>4.3 Systemd unit</h3>
     <table>
@@ -583,9 +596,8 @@ sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -u kubeops-telemetry -f
     <h2>24. Example command cookbook</h2>
     <h3>24.1 Host bootstrap</h3>
     <pre class="docs-pre">cd /root/kubeops-engine
-sudo ./scripts/01-host-kvm-setup.sh
+sudo ./scripts/prerequisites.sh
 sudo ./scripts/04-setup-haproxy-vip.sh
-sudo ./install-installer.sh
 sudo ./scripts/06-install-coreos-installer.sh
 kubeops-install status
 sudo kubeops-install restart

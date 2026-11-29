@@ -4,7 +4,7 @@
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
-KubeOps Engine turns an Ubuntu KVM host into a self-bootstrapping Kubernetes lab. You generate Fedora CoreOS Ignition (GUI or CLI), then either boot the stock FCOS live ISO with an Ignition URL **or** build **per-node Ignition-embedded ISOs** (ISO Creation) for VMware / Proxmox / KVM. Leave the installer API running: nodes install **CRI-O**, **kubeadm**, and your chosen CNI, form the cluster, and join additional control-planes or workers — without SSH injection for the happy path.
+KubeOps Engine turns a KVM host (Ubuntu/Debian or Fedora/RHEL family) into a self-bootstrapping Kubernetes lab. You generate Fedora CoreOS Ignition (GUI or CLI), then either boot the stock FCOS live ISO with an Ignition URL **or** build **per-node Ignition-embedded ISOs** (ISO Creation) for VMware / Proxmox / KVM. Leave the installer API running: nodes install **CRI-O**, **kubeadm**, and your chosen CNI, form the cluster, and join additional control-planes or workers — without SSH injection for the happy path.
 
 ---
 
@@ -93,8 +93,10 @@ kubeops-engine/
 │       └── kubeops-telemetry-agent.sh   # systemd CP progress agent
 ├── bin/                           # Copies of prepare/bootstrap for host/legacy use
 ├── scripts/
+│   ├── prerequisites.sh           # Multi-OS host bootstrap (preferred on a new host)
+│   ├── prerequiets.sh             # Alias → prerequisites.sh
 │   ├── 00-host-cleanup.sh
-│   ├── 01-host-kvm-setup.sh
+│   ├── 01-host-kvm-setup.sh       # Debian/Ubuntu KVM helpers (optional disk)
 │   ├── 02-create-vms.sh
 │   ├── 03-bootstrap-cluster.sh    # Legacy SSH bootstrap
 │   ├── 04-setup-haproxy-vip.sh
@@ -112,7 +114,7 @@ kubeops-engine/
 | Item | Detail |
 |------|--------|
 | Package | `kubeops-installer` **1.2.7** |
-| Preferred start | **systemd** `kubeops-installer.service` via `kubeops-install` / `install-installer.sh` |
+| Preferred start | **`scripts/prerequisites.sh`** (multi-OS) then **systemd** `kubeops-installer.service` via `kubeops-install` |
 | Manual start | `python -m kubeops_installer` or `kubeops-ignition serve` |
 | Bind / port | `KUBEOPS_BIND` (default `0.0.0.0`) · `KUBEOPS_PORT` (default **8787**) |
 | Host env file | `/etc/kubeops/installer.env` (`0600`) — port, bind, `KUBEOPS_API_TOKEN` |
@@ -165,14 +167,34 @@ Controls the **host** installer systemd service (not guest nodes).
 | `kubeops-install restart` | root | Reinstall package into venv, refresh unit, restart — aligns running API with on-disk configs |
 | `kubeops-install version` | no | Print package version (`1.2.7`) |
 
-**One-shot bootstrap (recommended from a clean checkout):**
+**New host (Ubuntu/Debian or Fedora/RHEL) — preferred one-shot:**
+
+```bash
+# From a clone of this repo:
+sudo ./scripts/prerequisites.sh
+# Alias: sudo ./scripts/prerequiets.sh
+
+# Or curl raw from main (then run as root):
+# curl -fsSL https://raw.githubusercontent.com/Deepak-Das01/kubeops-engine/main/scripts/prerequisites.sh | sudo bash
+```
+
+`prerequisites.sh` detects the OS family, installs KVM/libvirt/Python/HAProxy packages (`apt` or `dnf`/`yum`), enables `libvirtd`, installs Go 1.22.x and Butane if missing, clones `kubeops-platform` under `/root` when needed, defines `k8snet`, then runs `install-installer.sh`.
+
+| Env var | Default | Purpose |
+|---------|---------|---------|
+| `KUBEOPS_LIBVIRT_DISK` | unset | Extra disk name (e.g. `sdb`) to format for `/var/lib/libvirt/images` — **destructive**; leave empty on shared hosts |
+| `SKIP_INSTALLER` | `0` | Set `1` to stop after packages/network (skip systemd installer) |
+| `GO_VERSION` | `1.22.12` | Go tarball version when `go` is not on PATH |
+| `KUBEOPS_ENGINE_ROOT` / `KUBEOPS_PLATFORM_ROOT` | `/root/kubeops-engine` / `/root/kubeops-platform` | Clone destinations |
+
+**Installer-only (repo already cloned, packages already present):**
 
 ```bash
 sudo /root/kubeops-engine/install-installer.sh
 # equivalent: sudo /root/kubeops-engine/scripts/05-setup-installer-service.sh
 ```
 
-What the one-shot does:
+What the installer one-shot does:
 
 1. Creates/updates `installer/.venv`
 2. `pip install -e ./installer`
@@ -422,7 +444,8 @@ Served at `http://<serve-host>:8787/artifacts/...` (auth required). Writes `chec
 | Script | Purpose |
 |--------|---------|
 | `scripts/00-host-cleanup.sh` | Strip host Kubernetes/containerd so the machine is hypervisor-only |
-| `scripts/01-host-kvm-setup.sh` | Disk for libvirt images, KVM packages, pool, `k8snet`, install Butane |
+| `scripts/prerequisites.sh` | Multi-OS bootstrap: packages (Ubuntu or Fedora/RHEL), Go, clone platform, `k8snet`, `install-installer.sh` |
+| `scripts/01-host-kvm-setup.sh` | Disk for libvirt images, KVM packages, pool, `k8snet`, install Butane (Ubuntu/debian) |
 | `scripts/02-create-vms.sh` | Example `virt-install` ISO path for legacy Ignition HTTP |
 | `scripts/03-bootstrap-cluster.sh` | **Legacy** SSH-driven kubeadm (superseded by zero-touch Ignition bootstrap) |
 | `scripts/04-setup-haproxy-vip.sh` | Install HAProxy + API VIP `192.168.200.5:6443` → CP `.100/.110/.120` |
@@ -652,19 +675,25 @@ Use **`192.168.200.5:6443`** as `--control-plane-endpoint` / GUI “Control-plan
 ### 7.1 Host prep (once)
 
 ```bash
+# Clone (or use an existing tree), then:
 cd /root/kubeops-engine
+
+# Preferred: multi-OS packages + Go + platform clone + k8snet + installer
+sudo ./scripts/prerequisites.sh
 
 # Optional: strip host Kubernetes so this machine is hypervisor-only
 # sudo ./scripts/00-host-cleanup.sh
 
-sudo ./scripts/01-host-kvm-setup.sh          # KVM, pool, k8snet, Butane
+# Optional Debian/Ubuntu path if you prefer the older split scripts:
+# sudo ./scripts/01-host-kvm-setup.sh          # KVM, pool, k8snet, Butane
+# sudo ./install-installer.sh
+
 sudo ./scripts/04-setup-haproxy-vip.sh       # VIP .5 + HAProxy → .100/.110/.120
 ```
 
-### 7.2 Installer package + systemd service
+### 7.2 Verify installer service
 
 ```bash
-sudo ./install-installer.sh
 kubeops-install status
 kubeops-install version
 # GUI: http://192.168.200.1:8787/  (or http://127.0.0.1:8787/)
@@ -844,7 +873,7 @@ Guest `cluster.env` keys include:
 | crictl | v1.31.1 |
 | Calico | v3.29.1 |
 | Flannel | v0.26.1 |
-| Butane (host helper) | v0.23.0 (installed by `01-host-kvm-setup.sh` if missing) |
+| Butane (host helper) | v0.23.0 (installed by `prerequisites.sh` / `01-host-kvm-setup.sh` if missing) |
 | Butane document | variant `fcos` · version `1.5.0` |
 | Pause image | `registry.k8s.io/pause:3.10` |
 | Python | ≥ 3.10 |

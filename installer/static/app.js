@@ -22,7 +22,7 @@
     const root = document.getElementById("docsRoot");
     if (!root || docsLoaded) return;
     try {
-      const res = await fetch("/static/docs-content.html?v=3");
+      const res = await fetch("/static/docs-content.html?v=4");
       if (!res.ok) throw new Error("docs fetch failed");
       root.innerHTML = await res.text();
       docsLoaded = true;
