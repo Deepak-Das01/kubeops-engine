@@ -75,13 +75,23 @@ install_packages_fedora() {
   else
     die "dnf or yum required"
   fi
+  # RHEL/Rocky/Alma 9: no bridge-utils (use iproute bridge); genisoimage often absent (xorriso/mkisofs).
+  # Do not append || true on the required set — a missing name must fail loudly.
   $PKG install -y \
     git python3 python3-pip \
-    qemu-kvm qemu-img libvirt libvirt-daemon-kvm libvirt-client virt-install \
-    bridge-utils curl jq haproxy parted xfsprogs \
-    genisoimage edk2-ovmf || true
-  # genisoimage package name may differ on minimal images
-  $PKG install -y genisoimage 2>/dev/null || $PKG install -y mkisofs 2>/dev/null || warn "genisoimage not installed"
+    qemu-kvm qemu-img \
+    libvirt libvirt-client libvirt-daemon libvirt-daemon-kvm \
+    libvirt-daemon-config-network libvirt-daemon-driver-qemu \
+    virt-install \
+    curl jq haproxy parted xfsprogs iproute
+  # Optional / name-varies by distro release
+  $PKG install -y edk2-ovmf 2>/dev/null || warn "edk2-ovmf not installed (UEFI firmware)"
+  $PKG install -y genisoimage 2>/dev/null \
+    || $PKG install -y mkisofs 2>/dev/null \
+    || $PKG install -y xorriso 2>/dev/null \
+    || warn "ISO tools (genisoimage/mkisofs/xorriso) not installed"
+  # bridge-utils is Debian/Ubuntu; ignore if absent on RHEL
+  $PKG install -y bridge-utils 2>/dev/null || true
 }
 
 maybe_prepare_libvirt_disk() {
@@ -107,8 +117,22 @@ maybe_prepare_libvirt_disk() {
 }
 
 setup_libvirt() {
-  log "enabling libvirtd"
-  systemctl enable --now libvirtd
+  log "enabling libvirt daemon"
+  if [[ -f /usr/lib/systemd/system/libvirtd.service ]] \
+    || [[ -f /lib/systemd/system/libvirtd.service ]]; then
+    systemctl enable --now libvirtd
+  elif [[ -f /usr/lib/systemd/system/virtqemud.service ]] \
+    || [[ -f /lib/systemd/system/virtqemud.service ]]; then
+    # Modular libvirt (some RHEL 9+ installs)
+    systemctl enable --now virtqemud.socket virtqemud.service 2>/dev/null || true
+    systemctl enable --now virtnetworkd.socket virtnetworkd.service 2>/dev/null || true
+    systemctl enable --now virtstoraged.socket virtstoraged.service 2>/dev/null || true
+    systemctl enable --now virtnodedevd.socket virtnodedevd.service 2>/dev/null || true
+  else
+    die "libvirtd.service not found — install libvirt packages failed or repos incomplete"
+  fi
+
+  command -v virsh >/dev/null 2>&1 || die "virsh missing after libvirt install"
 
   mkdir -p /var/lib/libvirt/images
   virsh pool-define-as default dir --target /var/lib/libvirt/images 2>/dev/null || true
