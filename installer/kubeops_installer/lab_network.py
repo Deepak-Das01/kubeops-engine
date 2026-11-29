@@ -383,11 +383,35 @@ def _render_haproxy(vip: str, cps: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _ensure_vip(vip: str, prefix: int, bridge: str) -> None:
+def _ensure_haproxy_selinux() -> None:
+    """RHEL: allow HAProxy to bind kube-apiserver port 6443 under Enforcing."""
+    if not shutil.which("getenforce"):
+        return
+    mode = (_run(["getenforce"]).stdout or "").strip()
+    if mode != "Enforcing":
+        return
+    if shutil.which("setsebool"):
+        _run(["setsebool", "-P", "haproxy_connect_any", "1"], timeout=120)
+    if shutil.which("semanage"):
+        add = _run(["semanage", "port", "-a", "-t", "http_port_t", "-p", "tcp", "6443"])
+        if add.returncode != 0:
+            _run(["semanage", "port", "-m", "-t", "http_port_t", "-p", "tcp", "6443"])
+
+
+def _ensure_vip(
+    vip: str,
+    prefix: int,
+    bridge: str,
+    previous_vip: str | None = None,
+) -> None:
     cp = _run(["ip", "-4", "addr", "show", "dev", bridge])
     if cp.returncode != 0:
         raise LabNetworkError(f"bridge {bridge} missing — start libvirt network first")
-    if f"inet {vip}/" not in cp.stdout:
+    # Drop previous VIP when the operator changes .5 → .8 (etc.)
+    if previous_vip and previous_vip != vip and f"inet {previous_vip}/" in (cp.stdout or ""):
+        _run(["ip", "addr", "del", f"{previous_vip}/{prefix}", "dev", bridge])
+        cp = _run(["ip", "-4", "addr", "show", "dev", bridge])
+    if f"inet {vip}/" not in (cp.stdout or ""):
         add = _run(["ip", "addr", "add", f"{vip}/{prefix}", "dev", bridge])
         if add.returncode != 0 and "File exists" not in (add.stderr or ""):
             raise LabNetworkError(f"failed to add VIP: {add.stderr or add.stdout}")
@@ -713,12 +737,32 @@ def apply_lab_network(body: dict[str, Any]) -> dict[str, Any]:
     xml_text = _render_k8snet_xml(model, active, uuid)
     restarted = _apply_k8snet(xml_text)
 
+    previous_vip = ""
+    try:
+        if STATE_PATH.is_file():
+            previous_vip = str(json.loads(STATE_PATH.read_text(encoding="utf-8")).get("vip") or "")
+    except (OSError, json.JSONDecodeError, TypeError):
+        previous_vip = ""
+    # Also treat currently-bound HAProxy address as previous when state lags
+    if HAPROXY_CFG.is_file():
+        try:
+            m = re.search(
+                r"^\s*bind\s+(\d+\.\d+\.\d+\.\d+):6443",
+                HAPROXY_CFG.read_text(encoding="utf-8"),
+                re.M,
+            )
+            if m and not previous_vip:
+                previous_vip = m.group(1)
+        except OSError:
+            pass
+
     # Restore VIP after bridge recreate (and after guest restart)
-    _ensure_vip(vip, prefix, bridge)
+    _ensure_vip(vip, prefix, bridge, previous_vip=previous_vip or None)
 
     # HAProxy
     if not Path("/usr/sbin/haproxy").exists() and not shutil.which("haproxy"):
         raise LabNetworkError("haproxy not installed on host")
+    _ensure_haproxy_selinux()
     cfg = _render_haproxy(vip, cps)
     HAPROXY_CFG.parent.mkdir(parents=True, exist_ok=True)
     HAPROXY_CFG.write_text(cfg, encoding="utf-8")

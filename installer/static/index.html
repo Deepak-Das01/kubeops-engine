@@ -194,7 +194,7 @@
 
       <div class="panel" id="kvmHostPanel">
         <h2>Host check</h2>
-        <p class="hint">Verifies this hypervisor can run a KVM cluster: CPU virt, KVM device, memory/disk headroom, libvirt tools, and <code>k8snet</code>.</p>
+        <p class="hint">Verifies this hypervisor can run a KVM cluster: CPU virt, KVM device, memory/disk headroom, libvirt tools, <code>k8snet</code>, and the configured API VIP (from Lab network).</p>
         <div class="row-actions">
           <button type="button" class="btn btn-ghost" id="kvmHostRefreshBtn">Re-check host</button>
           <span class="kvm-badge" id="kvmEligibleBadge">Checking…</span>
@@ -271,6 +271,6 @@
     </div>
   </div>
   </div>
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/app.js?v=34"></script>
 </body>
 </html>

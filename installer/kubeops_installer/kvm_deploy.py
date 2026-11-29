@@ -37,14 +37,23 @@ class KvmDeployError(RuntimeError):
     pass
 
 
-def _run(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+def _run(cmd: list[str], timeout: int = 15) -> subprocess.CompletedProcess[str]:
+    """Run a host command; keep timeouts short so host-check never hangs the GUI."""
+    try:
+        return subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess(
+            cmd,
+            returncode=124,
+            stdout=e.stdout or "",
+            stderr=(e.stderr or "") + f"\ntimeout after {timeout}s",
+        )
 
 
 def _which(name: str) -> str | None:
@@ -66,6 +75,37 @@ def resolve_qemu_emulator() -> str | None:
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)
     return None
+
+
+def configured_api_vip() -> tuple[str, str]:
+    """Return (vip, bridge) from env, lab-network state, or HAProxy config."""
+    vip = (os.environ.get("KUBEOPS_API_VIP") or "").strip()
+    bridge = (os.environ.get("KUBEOPS_VIP_BRIDGE") or "virbr-k8s").strip() or "virbr-k8s"
+    lab_path = Path(os.environ.get("KUBEOPS_LAB_NETWORK", "/etc/kubeops/lab-network.json"))
+    if lab_path.is_file():
+        try:
+            data = json.loads(lab_path.read_text(encoding="utf-8"))
+            if not vip:
+                vip = str(data.get("vip") or "").strip()
+            bridge = str(data.get("bridge") or bridge).strip() or bridge
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+    if not vip:
+        hap = Path("/etc/haproxy/haproxy.cfg")
+        if hap.is_file():
+            try:
+                m = re.search(
+                    r"^\s*bind\s+(\d+\.\d+\.\d+\.\d+):6443",
+                    hap.read_text(encoding="utf-8"),
+                    re.M,
+                )
+                if m:
+                    vip = m.group(1)
+            except OSError:
+                pass
+    if not vip:
+        vip = "192.168.200.5"
+    return vip, bridge
 
 
 def _read_first(path: str) -> str:
@@ -269,19 +309,25 @@ def host_check(plan_totals: dict[str, int] | None = None) -> dict[str, Any]:
             net_detail = f"{DEFAULT_NETWORK} not defined (virsh net-define k8snet.xml)"
     add("network_k8snet", net_ok, net_detail)
 
-    # HAProxy VIP optional
+    # API VIP (from lab-network.json / KUBEOPS_API_VIP / HAProxy cfg — not hard-coded .5)
+    vip, vip_bridge = configured_api_vip()
     vip_ok = False
+    vip_detail = f"{vip} not on {vip_bridge}"
     try:
-        cp = _run(["ip", "-4", "-br", "addr", "show", "virbr-k8s"])
-        vip_ok = "192.168.200.5" in (cp.stdout or "")
-    except Exception:  # noqa: BLE001
-        pass
-    add(
-        "api_vip",
-        True,
-        "192.168.200.5 present on virbr-k8s" if vip_ok else "VIP .5 not on virbr-k8s (run 04-setup-haproxy-vip.sh)",
-        required=False,
-    )
+        cp = _run(["ip", "-4", "addr", "show", "dev", vip_bridge], timeout=10)
+        if cp.returncode != 0:
+            vip_detail = f"bridge {vip_bridge} missing"
+        else:
+            vip_ok = f"inet {vip}/" in (cp.stdout or "")
+            vip_detail = (
+                f"{vip} present on {vip_bridge}"
+                if vip_ok
+                else f"{vip} not on {vip_bridge} (Apply Lab network or: KUBEOPS_API_VIP={vip} ./scripts/04-setup-haproxy-vip.sh)"
+            )
+    except Exception as e:  # noqa: BLE001
+        vip_detail = f"VIP check failed: {e}"
+    # Required so a missing/wrong VIP surfaces in the badge and expands the checklist
+    add("api_vip", vip_ok, vip_detail, required=True)
 
     required_failed = [c for c in checks if c["required"] and not c["ok"]]
     eligible = len(required_failed) == 0

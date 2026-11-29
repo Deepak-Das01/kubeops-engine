@@ -735,10 +735,20 @@
     kvmLastHostDiskFree =
       host.disk_free_gb != null ? Number(host.disk_free_gb) : null;
     kvmHostEligible = !!(data && data.eligible);
+    const checks = (data && data.checks) || [];
+    const pass = checks.filter((c) => c.ok).length;
+    const fail = checks.length - pass;
     if (kvmEligibleBadge) {
-      kvmEligibleBadge.textContent = kvmHostEligible
-        ? "Eligible for KVM cluster"
-        : "Not eligible";
+      if (kvmHostEligible) {
+        kvmEligibleBadge.textContent = "Eligible for KVM cluster";
+      } else if (fail > 0) {
+        const first = checks.find((c) => !c.ok);
+        kvmEligibleBadge.textContent = first
+          ? `Not eligible — ${first.name}`
+          : "Not eligible";
+      } else {
+        kvmEligibleBadge.textContent = "Not eligible";
+      }
       kvmEligibleBadge.classList.toggle("ok", kvmHostEligible);
       kvmEligibleBadge.classList.toggle("bad", !kvmHostEligible);
     }
@@ -753,7 +763,6 @@
         .map(([k, v]) => `<span><strong>${k}</strong> ${v}</span>`)
         .join("");
     }
-    const checks = (data && data.checks) || [];
     if (kvmChecksEl) {
       kvmChecksEl.innerHTML = checks
         .map((c) => {
@@ -766,15 +775,13 @@
         })
         .join("");
     }
-    const pass = checks.filter((c) => c.ok).length;
-    const fail = checks.length - pass;
     if (countEl) {
       countEl.textContent = checks.length
         ? `(${pass}/${checks.length} pass${fail ? `, ${fail} fail` : ""})`
         : "";
     }
-    // Keep collapsed by default; auto-open only when not eligible so failures are obvious
-    if (detailsEl && !kvmHostEligible && fail > 0) {
+    // Auto-open checklist whenever any check fails (VIP mismatch, missing tools, …)
+    if (detailsEl && fail > 0) {
       detailsEl.open = true;
     }
     updateKvmDeployEnabled();
@@ -932,17 +939,45 @@
       showKvmStatus(authErrorHint(new Error("unauthorized")), false);
       return;
     }
+    if (kvmEligibleBadge) {
+      kvmEligibleBadge.textContent = "Checking…";
+      kvmEligibleBadge.classList.remove("ok", "bad");
+    }
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 20000);
     try {
-      const res = await fetch("/api/kvm/host-check", { headers: authHeaders() });
+      const res = await fetch("/api/kvm/host-check", {
+        headers: authHeaders(),
+        signal: ac.signal,
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(formatApiError(data));
       renderHostCheck(data);
-      showKvmStatus("", true);
-      kvmStatusEl.classList.remove("show");
+      const fails = (data.checks || []).filter((c) => !c.ok);
+      if (fails.length) {
+        showKvmStatus(
+          `Host check: ${fails.map((c) => c.name).join(", ")} — expand View host checks`,
+          false
+        );
+      } else {
+        showKvmStatus("", true);
+        kvmStatusEl.classList.remove("show");
+      }
     } catch (err) {
-      showKvmStatus(authErrorHint(err), false);
+      const msg =
+        err && err.name === "AbortError"
+          ? "Host check timed out (20s). Check libvirt/virsh on the host."
+          : authErrorHint(err);
+      showKvmStatus(msg, false);
       kvmHostEligible = false;
+      if (kvmEligibleBadge) {
+        kvmEligibleBadge.textContent = "Check failed";
+        kvmEligibleBadge.classList.add("bad");
+        kvmEligibleBadge.classList.remove("ok");
+      }
       updateKvmDeployEnabled();
+    } finally {
+      clearTimeout(timer);
     }
   }
 
