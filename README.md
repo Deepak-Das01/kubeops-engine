@@ -394,7 +394,7 @@ Runs once (unless incomplete), logs to `/var/log/kubeops-prepare.log`.
 
 | Step | Detail |
 |------|--------|
-| Packages | `rpm-ostree install` **cri-o**, **cri-tools**, **conntrack-tools** (live apply or reboot if needed) |
+| Packages | `rpm-ostree install` **cri-o**, **cri-tools**, **conntrack-tools** (pinned Fedora baseurl mirrors; timeout + mirror failover; reboot after layer) |
 | Binaries | Mirror first (Bearer auth) with **SHA-256 verify**, else HTTPS `dl.k8s.io` |
 | CNI plugins | `cni-plugins-linux-amd64-v1.6.0.tgz` → `/opt/cni/bin` (checksummed) |
 | crictl | `v1.31.1` tarball if missing (checksummed) |

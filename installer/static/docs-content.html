@@ -418,7 +418,7 @@ failed (sticky until cleared / recovery)</pre>
     <table>
       <thead><tr><th>Step</th><th>Detail</th></tr></thead>
       <tbody>
-        <tr><td>Packages</td><td>rpm-ostree: cri-o, cri-tools, conntrack-tools</td></tr>
+        <tr><td>Packages</td><td>rpm-ostree: cri-o, cri-tools, conntrack-tools — pinned Fedora <code>baseurl</code> mirrors (no metalink); timeout + mirror failover via <code>KUBEOPS_FEDORA_MIRROR_BASE</code> / <code>KUBEOPS_OSTREE_TIMEOUT_SEC</code></td></tr>
         <tr><td>Binaries</td><td>Mirror first (auth + checksum) else dl.k8s.io</td></tr>
         <tr><td>CNI plugins</td><td>Extract to <code>/opt/cni/bin</code></td></tr>
         <tr><td>crictl</td><td>Install if missing</td></tr>
@@ -457,7 +457,7 @@ failed (sticky until cleared / recovery)</pre>
       </tbody>
     </table>
     <p>Conditions reported: <code>kubelet</code>, <code>apiserver</code>, <code>etcd</code>, <code>cni_pods</code>, <code>node_ready</code>, <code>platform</code>. Probe uses node advertise IP (not VIP) so telemetry survives VIP/HAProxy outages.</p>
-    <p><strong>Download / save kubeconfig:</strong> when every CP reports <code>node_ready:on</code>, Monitor Host shows <em>Download kubeconfig</em> (<code>GET /api/cluster/kubeconfig</code>) and <em>Save to host</em> (<code>POST /api/cluster/kubeconfig/save-host</code>). Save writes <code>/root/&lt;cluster-name&gt;-config</code> (0600) on the installer host from primary <code>/etc/kubernetes/admin.conf</code> (API server = VIP/endpoint). Requires host SSH key at <code>ssh/id_ed25519</code> or <code>KUBEOPS_SSH_IDENTITY</code>.</p>
+    <p><strong>Download / save kubeconfig:</strong> when every CP reports <code>node_ready:on</code>, Monitor Host shows <em>Download kubeconfig</em> (<code>GET /api/cluster/kubeconfig</code>) and <em>Save to host</em> (<code>POST /api/cluster/kubeconfig/save-host</code>). Save writes <code>/root/&lt;cluster-name&gt;-config</code> (0600) on the installer host from primary <code>/etc/kubernetes/admin.conf</code> (API server = VIP/endpoint). Uses <code>KUBEOPS_SSH_IDENTITY</code> if set, else repo <code>ssh/id_ed25519</code>, else the host default <code>~/.ssh/id_ed25519</code> (or <code>id_rsa</code>).</p>
     <p><strong>Platform phase:</strong> primary holds at <code>platform</code> until <code>/var/lib/kubeops-platform-installed</code>. Secondaries only preload (<code>/var/lib/kubeops-platform-images-loaded</code>) and report <code>ready 100%</code> when the node is Ready — they do not wait for the primary install marker (fixes Monitor stuck at <code>platform 90%</code> / <code>platform:off</code> on secondary CPs). <code>kubeops-platform.service</code> must <em>not</em> <code>Requires=kubeops-bootstrap</code> (a bootstrap restart would cancel platform forever); Ignition ships <code>kubeops-platform.path</code> on <code>/var/lib/k8s-bootstrapped</code> and bootstrap starts the unit after writing the marker.</p>
   </section>
 
@@ -487,13 +487,14 @@ failed (sticky until cleared / recovery)</pre>
         <tr><td><code>KUBEOPS_ISO_DEST_DEVICE</code></td><td><code>auto</code></td><td>Default dest for ISO builds</td></tr>
         <tr><td><code>KUBEOPS_COREOS_INSTALLER</code></td><td>PATH /usr/local/bin</td><td>Override coreos-installer binary</td></tr>
         <tr><td><code>KUBEOPS_PLATFORM_ROOT</code></td><td>sibling clone</td><td>Path to kubeops-platform for bundling</td></tr>
-        <tr><td><code>KUBEOPS_SSH_IDENTITY</code></td><td><code>ssh/id_ed25519</code></td><td>Private key for kubeconfig fetch / save-host</td></tr>
+        <tr><td><code>KUBEOPS_SSH_IDENTITY</code></td><td><code>ssh/id_ed25519</code> → <code>~/.ssh/id_ed25519</code></td><td>Private key for kubeconfig fetch / save-host (falls back to host default key)</td></tr>
+        <tr><td><code>KUBEOPS_FEDORA_MIRROR_BASE</code></td><td><code>https://mirrors.kernel.org/fedora</code></td><td>Pinned Fedora rpm-md root baked into Ignition + <code>cluster.env</code> (must contain <code>releases/</code> and <code>updates/</code>)</td></tr>
         <tr><td><code>KUBEOPS_LAB_NETWORK</code></td><td><code>/etc/kubeops/lab-network.json</code></td><td>Persisted lab network model</td></tr>
         <tr><td><code>KUBEOPS_KVM_STATE</code></td><td><code>/var/lib/kubeops/kvm-deploy.json</code></td><td>KVM deploy status store</td></tr>
       </tbody>
     </table>
     <h3>18.2 Guest — <code>/etc/kubeops/cluster.env</code></h3>
-    <p>Includes: <code>KUBEOPS_AUTO_BOOTSTRAP</code>, <code>KUBEOPS_ROLE</code>, <code>KUBEOPS_BOOTSTRAP</code>, <code>KUBEOPS_HOSTNAME</code>, <code>KUBEOPS_ADVERTISE_IP</code>, <code>KUBEOPS_CONTROL_PLANE_ENDPOINT</code>, <code>KUBEOPS_POD_CIDR</code>, <code>KUBEOPS_CNI</code>, <code>KUBEOPS_CNI_NAMESPACE</code>, <code>KUBEOPS_DNS_NAMESPACE</code>, <code>KUBEOPS_K8S_VERSION</code>, <code>KUBEOPS_JOIN_INFO_URL</code>, <code>KUBEOPS_PROGRESS_URL</code>, <code>KUBEOPS_API_TOKEN</code>, <code>KUBEOPS_BOOTSTRAP_TOKEN</code> (primary only), <code>KUBEOPS_CERTIFICATE_KEY</code> (primary only), <code>KUBEOPS_BOOTSTRAP_TOKEN_TTL</code>, <code>KUBEOPS_CRI_SOCKET</code>, <code>KUBEOPS_ARTIFACT_BASE</code>, <code>KUBEOPS_ARTIFACT_CHECKSUMS</code>, <code>KUBEOPS_INSTALL_PLATFORM</code>, <code>KUBEOPS_PLATFORM_VERSION</code>, <code>KUBEOPS_EXPECTED_CONTROL_PLANES</code>, <code>KUBEOPS_UNTAINT_CONTROL_PLANES</code>.</p>
+    <p>Includes: <code>KUBEOPS_AUTO_BOOTSTRAP</code>, <code>KUBEOPS_ROLE</code>, <code>KUBEOPS_BOOTSTRAP</code>, <code>KUBEOPS_HOSTNAME</code>, <code>KUBEOPS_ADVERTISE_IP</code>, <code>KUBEOPS_CONTROL_PLANE_ENDPOINT</code>, <code>KUBEOPS_POD_CIDR</code>, <code>KUBEOPS_CNI</code>, <code>KUBEOPS_CNI_NAMESPACE</code>, <code>KUBEOPS_DNS_NAMESPACE</code>, <code>KUBEOPS_K8S_VERSION</code>, <code>KUBEOPS_JOIN_INFO_URL</code>, <code>KUBEOPS_PROGRESS_URL</code>, <code>KUBEOPS_API_TOKEN</code>, <code>KUBEOPS_BOOTSTRAP_TOKEN</code> (primary only), <code>KUBEOPS_CERTIFICATE_KEY</code> (primary only), <code>KUBEOPS_BOOTSTRAP_TOKEN_TTL</code>, <code>KUBEOPS_CRI_SOCKET</code>, <code>KUBEOPS_ARTIFACT_BASE</code>, <code>KUBEOPS_ARTIFACT_CHECKSUMS</code>, <code>KUBEOPS_FEDORA_MIRROR_BASE</code>, <code>KUBEOPS_INSTALL_PLATFORM</code>, <code>KUBEOPS_PLATFORM_VERSION</code>, <code>KUBEOPS_EXPECTED_CONTROL_PLANES</code>, <code>KUBEOPS_UNTAINT_CONTROL_PLANES</code>. Optional guest override: <code>KUBEOPS_OSTREE_TIMEOUT_SEC</code> (default 600) for rpm-ostree layer timeout.</p>
   </section>
 
   <section id="doc-versions">
