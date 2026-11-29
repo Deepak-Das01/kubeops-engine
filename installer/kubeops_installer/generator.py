@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import crypt
 import json
+import os
 import re
 import secrets
 import shutil
@@ -23,6 +24,10 @@ REPORT_PROGRESS_SCRIPT = PACKAGE_DIR / "report-progress.sh"
 PROGRESS_AGENT_SCRIPT = PACKAGE_DIR / "kubeops-telemetry-agent.sh"
 INSTALLER_ROOT = PACKAGE_DIR.parent
 DEFAULT_OUTPUT = INSTALLER_ROOT / "output"
+
+# Fedora rpm-md mirror root (must contain releases/ and updates/). Metalink is
+# intentionally avoided — bad geographic mirrors hang rpm-ostree on layer.
+DEFAULT_FEDORA_MIRROR_BASE = "https://mirrors.kernel.org/fedora"
 
 # Keep only this many generated cluster directories (+ matching zips) under output/
 MAX_CLUSTER_OUTPUTS = 3
@@ -126,6 +131,70 @@ def _b64(s: str) -> str:
     return base64.b64encode(s.encode("utf-8")).decode("ascii")
 
 
+def fedora_mirror_base() -> str:
+    """Host override for pinned Fedora repos baked into Ignition / cluster.env."""
+    env = (os.environ.get("KUBEOPS_FEDORA_MIRROR_BASE") or "").strip().rstrip("/")
+    return env or DEFAULT_FEDORA_MIRROR_BASE
+
+
+def render_fedora_repo_files(mirror_base: str | None = None) -> str:
+    """Butane storage.files fragment: dnf.conf + pinned Fedora baseurl repos."""
+    mirror = (mirror_base or fedora_mirror_base()).rstrip("/")
+    dnf_conf = """# Managed by KubeOps Engine - use only /etc/yum.repos.d (pinned mirrors).
+[main]
+reposdir=/etc/yum.repos.d
+"""
+    # Literal $releasever / $basearch for dnf; escape $ so Python f-strings / YAML
+    # stay stable — content is base64-encoded below.
+    repo = f"""[fedora]
+name=Fedora $releasever - $basearch
+baseurl={mirror}/releases/$releasever/Everything/$basearch/os/
+enabled=1
+metadata_expire=7d
+repo_gpgcheck=0
+type=rpm
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-$releasever-$basearch
+skip_if_unavailable=False
+
+[updates]
+name=Fedora $releasever - $basearch - Updates
+baseurl={mirror}/updates/$releasever/Everything/$basearch/
+enabled=1
+metadata_expire=6h
+repo_gpgcheck=0
+type=rpm
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-$releasever-$basearch
+skip_if_unavailable=False
+
+[updates-archive]
+name=Fedora $releasever - $basearch - Updates Archive
+baseurl=https://fedoraproject-updates-archive.fedoraproject.org/fedora/$releasever/$basearch/
+enabled=1
+metadata_expire=6h
+repo_gpgcheck=0
+type=rpm
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-$releasever-$basearch
+skip_if_unavailable=True
+cost=10000
+
+[fedora-cisco-openh264]
+name=Fedora $releasever openh264 (disabled by kubeops)
+enabled=0
+"""
+    return f"""    - path: /etc/dnf/dnf.conf
+      mode: 0644
+      contents:
+        source: data:text/plain;base64,{_b64(dnf_conf)}
+    - path: /etc/yum.repos.d/kubeops-fedora.repo
+      mode: 0644
+      contents:
+        source: data:text/plain;base64,{_b64(repo)}
+"""
+
+
 def make_bootstrap_secrets() -> tuple[str, str]:
     """kubeadm bootstrap token + certificate key (stable across a generate run)."""
     token = f"{secrets.token_hex(3)}.{secrets.token_hex(8)}"
@@ -188,6 +257,8 @@ def render_cluster_env(
         f"KUBEOPS_EXPECTED_CONTROL_PLANES={len(cp_hosts)}",
         f"KUBEOPS_CP_HOSTNAMES={','.join(cp_hosts)}",
         f"KUBEOPS_UNTAINT_CONTROL_PLANES={'1' if spec.untaint_control_planes else '0'}",
+        # Pinned Fedora mirror for rpm-ostree layering (prepare-k8s-node.sh)
+        f"KUBEOPS_FEDORA_MIRROR_BASE={fedora_mirror_base()}",
     ]
     # Progress URL for CP telemetry (derived from join-info base)
     if role == "control-plane" and spec.join_info_url:
@@ -363,6 +434,8 @@ def render_butane(
         WantedBy=timers.target
 """
 
+    fedora_repos = render_fedora_repo_files()
+
     return f"""variant: fcos
 version: 1.5.0
 passwd:
@@ -409,7 +482,7 @@ storage:
       mode: 0600
       contents:
         source: data:text/plain;base64,{_b64(cluster_env)}
-    - path: /usr/local/bin/prepare-k8s-node.sh
+{fedora_repos}    - path: /usr/local/bin/prepare-k8s-node.sh
       mode: 0755
       contents:
         source: data:text/plain;base64,{script_b64}

@@ -26,10 +26,37 @@ class KubeconfigError(Exception):
 
 
 def ssh_identity() -> Path:
+    """Resolve private key for fetching admin.conf from the primary CP.
+
+    Order: ``KUBEOPS_SSH_IDENTITY`` → repo ``ssh/id_ed25519`` → host
+    ``~/.ssh/id_ed25519`` → ``~/.ssh/id_rsa``. Returns the first path that
+    exists as a file; if none exist, returns the preferred default so the
+    caller can raise a clear error.
+    """
     env = (os.environ.get("KUBEOPS_SSH_IDENTITY") or "").strip()
+    candidates: list[Path] = []
     if env:
-        return Path(env)
-    return DEFAULT_SSH_IDENTITY
+        candidates.append(Path(env).expanduser())
+    candidates.append(DEFAULT_SSH_IDENTITY)
+    home = Path.home()
+    candidates.extend(
+        [
+            home / ".ssh" / "id_ed25519",
+            home / ".ssh" / "id_rsa",
+        ]
+    )
+    seen: set[Path] = set()
+    for path in candidates:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if path.is_file():
+            return path
+    return Path(env).expanduser() if env else DEFAULT_SSH_IDENTITY
 
 
 def resolve_cluster_name() -> str:
@@ -103,7 +130,8 @@ def fetch_admin_kubeconfig(*, store: dict[str, Any] | None = None) -> str:
     if not key.is_file():
         raise KubeconfigError(
             f"SSH identity not found at {key} "
-            "(set KUBEOPS_SSH_IDENTITY or place key at ssh/id_ed25519)"
+            "(set KUBEOPS_SSH_IDENTITY, place key at ssh/id_ed25519, "
+            "or use the host default ~/.ssh/id_ed25519)"
         )
 
     cmd = [

@@ -170,6 +170,104 @@ fetch_bin() {
   chmod +x "$dest"
 }
 
+# Pin Fedora rpm-md repos to fixed baseurls (avoid metalink → bad geographic
+# mirrors hanging rpm-ostree forever). Restrict dnf reposdir so stock
+# /usr/share/dnf5 metalink repos are not consulted.
+pin_fedora_repos() {
+  local mirror="${1:?mirror base required}"
+  mkdir -p /etc/dnf /etc/yum.repos.d
+  cat > /etc/dnf/dnf.conf <<'EOF'
+# Managed by KubeOps Engine - use only /etc/yum.repos.d (pinned mirrors).
+[main]
+reposdir=/etc/yum.repos.d
+EOF
+  # ${mirror} expands now; \$releasever/\$basearch stay for dnf.
+  cat > /etc/yum.repos.d/kubeops-fedora.repo <<EOF
+[fedora]
+name=Fedora \$releasever - \$basearch
+baseurl=${mirror}/releases/\$releasever/Everything/\$basearch/os/
+enabled=1
+metadata_expire=7d
+repo_gpgcheck=0
+type=rpm
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-\$releasever-\$basearch
+skip_if_unavailable=False
+
+[updates]
+name=Fedora \$releasever - \$basearch - Updates
+baseurl=${mirror}/updates/\$releasever/Everything/\$basearch/
+enabled=1
+metadata_expire=6h
+repo_gpgcheck=0
+type=rpm
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-\$releasever-\$basearch
+skip_if_unavailable=False
+
+[updates-archive]
+name=Fedora \$releasever - \$basearch - Updates Archive
+baseurl=https://fedoraproject-updates-archive.fedoraproject.org/fedora/\$releasever/\$basearch/
+enabled=1
+metadata_expire=6h
+repo_gpgcheck=0
+type=rpm
+gpgcheck=1
+gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-\$releasever-\$basearch
+skip_if_unavailable=True
+cost=10000
+
+[fedora-cisco-openh264]
+name=Fedora \$releasever openh264 (disabled by kubeops)
+enabled=0
+EOF
+  echo "pinned Fedora repos to ${mirror}"
+}
+
+# Layer cri-o with timeout + mirror failover (metalink hangs observed in lab).
+rpm_ostree_layer_crio() {
+  local timeout_sec="${KUBEOPS_OSTREE_TIMEOUT_SEC:-600}"
+  local -a mirrors=()
+  local m seen="" attempt=0 rc=0
+
+  if [ -n "${KUBEOPS_FEDORA_MIRROR_BASE:-}" ]; then
+    mirrors+=("${KUBEOPS_FEDORA_MIRROR_BASE%/}")
+  fi
+  mirrors+=(
+    "https://mirrors.kernel.org/fedora"
+    "https://download.fedoraproject.org/pub/fedora/linux"
+  )
+
+  for m in "${mirrors[@]}"; do
+    case " ${seen} " in
+      *" ${m} "*) continue ;;
+    esac
+    seen="${seen} ${m}"
+    attempt=$((attempt + 1))
+    pin_fedora_repos "$m"
+    kubeops_progress preparing 25 \
+      "rpm-ostree install cri-o (attempt ${attempt}, timeout ${timeout_sec}s)"
+    echo "rpm-ostree install via ${m} (attempt ${attempt}, timeout ${timeout_sec}s)"
+    rpm-ostree cancel >/dev/null 2>&1 || true
+    rc=0
+    if command -v timeout >/dev/null 2>&1; then
+      timeout "${timeout_sec}" rpm-ostree install -y cri-o cri-tools conntrack-tools || rc=$?
+    else
+      rpm-ostree install -y cri-o cri-tools conntrack-tools || rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+      echo "rpm-ostree install succeeded via ${m}"
+      return 0
+    fi
+    echo "rpm-ostree install failed/timed out (rc=${rc}) via ${m}"
+    rpm-ostree cancel >/dev/null 2>&1 || true
+    sleep $((attempt * 5))
+  done
+  kubeops_progress failed 0 \
+    "rpm-ostree install cri-o failed after ${attempt} mirror attempt(s)"
+  return 1
+}
+
 # Layer CRI-O + conntrack from Fedora (native on FCOS).
 # Prefer staged install + reboot so packages survive host/guest reboots
 # (apply-live alone has been observed to vanish after unexpected reboot).
@@ -179,7 +277,7 @@ command -v conntrack >/dev/null 2>&1 || NEED_OSTREE=1
 if [ "$NEED_OSTREE" = "1" ]; then
   echo "layering cri-o via rpm-ostree (will reboot)"
   kubeops_progress preparing 25 "rpm-ostree install cri-o (reboot upcoming)"
-  rpm-ostree install -y cri-o cri-tools conntrack-tools
+  rpm_ostree_layer_crio
   touch /var/lib/k8s-needs-reboot
 fi
 
