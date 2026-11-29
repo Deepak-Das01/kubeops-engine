@@ -1,4 +1,4 @@
-"""kubeops-install — host installer service control (install/start/stop/status/version)."""
+"""kubeops-install — host installer service control (install/uninstall/start/stop/status/version)."""
 from __future__ import annotations
 
 import argparse
@@ -173,6 +173,54 @@ def cmd_stop(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_uninstall(args: argparse.Namespace) -> int:
+    """Stop/disable the systemd unit and remove it from the host.
+
+    Leaves the repo, venv, artifacts, lab-network, and VMs alone.
+    Pass --purge to also delete /etc/kubeops/installer.env.
+    """
+    _require_root()
+    if shutil.which("systemctl"):
+        _run(["systemctl", "stop", UNIT_NAME], check=False)
+        _run(["systemctl", "disable", UNIT_NAME], check=False)
+    else:
+        print("warning: systemctl not available — skipping stop/disable", file=sys.stderr)
+
+    # Drop any ad-hoc processes that may still hold :8787
+    subprocess.run(["pkill", "-f", "python -m kubeops_installer"], check=False)
+
+    if UNIT_DST.is_file():
+        UNIT_DST.unlink()
+        print(f"removed {UNIT_DST}")
+    else:
+        print(f"unit file already absent: {UNIT_DST}")
+
+    if shutil.which("systemctl"):
+        _run(["systemctl", "daemon-reload"], check=False)
+        _run(["systemctl", "reset-failed", UNIT_NAME], check=False)
+
+    purge = bool(getattr(args, "purge", False))
+    if purge:
+        if ENV_FILE.is_file():
+            ENV_FILE.unlink()
+            print(f"removed {ENV_FILE}")
+        else:
+            print(f"env file already absent: {ENV_FILE}")
+        # Remove empty /etc/kubeops if we created only the env file there
+        try:
+            ENV_FILE.parent.rmdir()
+            print(f"removed empty {ENV_FILE.parent}")
+        except OSError:
+            pass
+    else:
+        if ENV_FILE.is_file():
+            print(f"kept {ENV_FILE} (pass --purge to delete)")
+
+    print(f"uninstalled {UNIT_NAME}")
+    print("note: repo, venv, artifacts, lab-network, and VMs were not removed")
+    return 0
+
+
 def cmd_restart(args: argparse.Namespace) -> int:
     """Reload package + unit, then restart so running API matches on-disk configs."""
     _require_root()
@@ -320,6 +368,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     i = sub.add_parser("install", help="Install package unit + env and start the server")
     i.set_defaults(func=cmd_install)
+
+    u = sub.add_parser(
+        "uninstall",
+        help="Stop/disable and remove kubeops-installer.service from the host",
+    )
+    u.add_argument(
+        "--purge",
+        action="store_true",
+        help="Also delete /etc/kubeops/installer.env (API token)",
+    )
+    u.set_defaults(func=cmd_uninstall)
 
     s = sub.add_parser("start", help="Start kubeops-installer.service")
     s.set_defaults(func=cmd_start)

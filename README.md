@@ -85,7 +85,7 @@ kubeops-engine/
 │       ├── cli.py                 # kubeops-ignition CLI
 │       ├── iso_builder.py         # coreos-installer iso customize wrapper
 │       ├── pick-install-disk.sh   # ISO pre-install: auto largest disk
-│       ├── service_ctl.py         # kubeops-install CLI (install/start/stop/status/version)
+│       ├── service_ctl.py         # kubeops-install CLI (install/uninstall/start/stop/status/version)
 │       ├── prepare-k8s-node.sh
 │       ├── bootstrap-cluster.sh
 │       ├── install-kubeops-platform.sh
@@ -162,6 +162,7 @@ Controls the **host** installer systemd service (not guest nodes).
 | Command | Root? | Purpose |
 |---------|-------|---------|
 | `kubeops-install install` | yes | `pip install -e` into venv, write unit + `/etc/kubeops/installer.env`, enable + start |
+| `kubeops-install uninstall` | yes | Stop/disable and remove `kubeops-installer.service` (optional `--purge` deletes env/token) |
 | `kubeops-install start` | yes | `systemctl start kubeops-installer` |
 | `kubeops-install stop` | yes | `systemctl stop kubeops-installer` |
 | `kubeops-install status` | no | Unit state, PID, bind, HTTP `/api/health`, artifacts, progress |
@@ -208,6 +209,8 @@ kubeops-install version
 sudo kubeops-install stop
 sudo kubeops-install start
 sudo kubeops-install restart   # reinstall package + refresh unit + restart (align configs)
+sudo kubeops-install uninstall          # remove systemd service (keeps installer.env)
+sudo kubeops-install uninstall --purge  # also delete /etc/kubeops/installer.env
 journalctl -u kubeops-installer -f
 # token / bind / port:
 sudo cat /etc/kubeops/installer.env
@@ -497,7 +500,7 @@ With auto-bootstrap Ignition, **prefer GUI generate + systemd installer**; `03-b
 | Optional core password | Yes | SHA-512 via crypt |
 | Host HAProxy VIP script | Yes | `scripts/04-setup-haproxy-vip.sh` (defaults `.100/.110/.120`) |
 | Host installer systemd | Yes | `install-installer.sh` / `kubeops-install` · `Restart=always` on `:8787` |
-| Host CLI `kubeops-install` | Yes | `install` · `start` · `stop` · `status` · `version` |
+| Host CLI `kubeops-install` | Yes | `install` · `uninstall` · `start` · `stop` · `status` · `version` |
 | CP progress dashboard | Yes | Systemd-only `kubeops-telemetry.timer` → `/api/cluster/progress` |
 | Legacy SSH bootstrap script | Yes | Optional; not needed for zero-touch |
 | Host KVM setup scripts | Yes | Ubuntu-oriented lab bootstrap |
@@ -708,6 +711,8 @@ Day-2 control:
 sudo kubeops-install start
 sudo kubeops-install stop
 sudo kubeops-install restart
+sudo kubeops-install uninstall          # remove service (keeps env)
+sudo kubeops-install uninstall --purge  # also delete installer.env
 kubeops-install status
 journalctl -u kubeops-installer -f
 ```
@@ -985,6 +990,7 @@ Stable release **1.2.7** — automated FCOS + kubeadm HA labs with production-or
 - **Platform on all CPs** — every CP preloads images; primary deploys after all expected CPs are Ready
 - **Untaint toggle** — optional remove CP `NoSchedule` for workloads
 - **`kubeops-install restart`** — reinstall package into venv, refresh unit, restart
+- **`kubeops-install uninstall [--purge]`** — stop/disable and remove the systemd unit (optional purge of installer.env)
 
 ### Laptop console access (lab)
 

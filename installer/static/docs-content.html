@@ -168,6 +168,7 @@ kubeops-install status</pre>
       <thead><tr><th>Command</th><th>Root?</th><th>Function</th></tr></thead>
       <tbody>
         <tr><td><code>kubeops-install install</code></td><td>yes</td><td>Editable pip install, write unit + env, enable + start service</td></tr>
+        <tr><td><code>kubeops-install uninstall</code></td><td>yes</td><td>Stop/disable and remove <code>kubeops-installer.service</code>; <code>--purge</code> also deletes <code>/etc/kubeops/installer.env</code></td></tr>
         <tr><td><code>kubeops-install start</code></td><td>yes</td><td><code>systemctl start kubeops-installer</code></td></tr>
         <tr><td><code>kubeops-install stop</code></td><td>yes</td><td><code>systemctl stop kubeops-installer</code></td></tr>
         <tr><td><code>kubeops-install restart</code></td><td>yes</td><td>Reinstall package into venv, refresh unit, restart — aligns running API with on-disk configs</td></tr>
