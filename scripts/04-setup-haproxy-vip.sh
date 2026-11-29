@@ -101,6 +101,18 @@ backend k8s-api-be
   server cp3 ${CP3}:6443 check fall 3 rise 2
 EOF
 
+# RHEL/CentOS SELinux: allow HAProxy to bind/connect on non-http ports (kube-apiserver 6443)
+if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null || true)" == "Enforcing" ]]; then
+  if command -v setsebool >/dev/null 2>&1; then
+    setsebool -P haproxy_connect_any 1 || true
+  fi
+  if command -v semanage >/dev/null 2>&1; then
+    semanage port -a -t http_port_t -p tcp 6443 2>/dev/null \
+      || semanage port -m -t http_port_t -p tcp 6443 2>/dev/null \
+      || true
+  fi
+fi
+
 haproxy -c -f /etc/haproxy/haproxy.cfg
 systemctl enable haproxy
 systemctl restart haproxy
