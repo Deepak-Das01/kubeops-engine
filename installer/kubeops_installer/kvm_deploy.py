@@ -51,6 +51,23 @@ def _which(name: str) -> str | None:
     return shutil.which(name)
 
 
+def resolve_qemu_emulator() -> str | None:
+    """Return a usable QEMU/KVM emulator path (Ubuntu or RHEL layout)."""
+    for name in ("qemu-system-x86_64", "qemu-kvm"):
+        found = _which(name)
+        if found:
+            return found
+    for path in (
+        "/usr/libexec/qemu-kvm",
+        "/usr/bin/qemu-system-x86_64",
+        "/usr/libexec/qemu-system-x86_64",
+    ):
+        p = Path(path)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return None
+
+
 def _read_first(path: str) -> str:
     try:
         return Path(path).read_text(encoding="utf-8").strip()
@@ -204,15 +221,23 @@ def host_check(plan_totals: dict[str, int] | None = None) -> dict[str, Any]:
         f"{images} · {free_gb} GiB free of {usage.total // (1024**3)} GiB",
     )
 
-    # Tools
+    # Tools (RHEL uses /usr/libexec/qemu-kvm instead of qemu-system-x86_64 on PATH)
+    qemu_emu = resolve_qemu_emulator()
     tools = {
         "virsh": _which("virsh"),
         "virt-install": _which("virt-install"),
         "qemu-img": _which("qemu-img"),
-        "qemu-system-x86_64": _which("qemu-system-x86_64"),
+        "qemu-system-x86_64": qemu_emu,
     }
     for name, path in tools.items():
-        add(f"tool_{name.replace('-', '_')}", bool(path), path or f"{name} not found")
+        label = name
+        if name == "qemu-system-x86_64":
+            label = "qemu emulator (qemu-system-x86_64 or /usr/libexec/qemu-kvm)"
+        add(
+            f"tool_{name.replace('-', '_')}",
+            bool(path),
+            path or f"{label} not found",
+        )
 
     # libvirt service
     libvirt_ok = False

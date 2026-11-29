@@ -702,17 +702,26 @@ def run() -> None:
     os.environ["KUBEOPS_PORT"] = str(port)
     bind = os.environ.get("KUBEOPS_BIND", "0.0.0.0")
     tok = _ensure_host_api_token()
-    try:
-        ensure_artifacts(os.environ.get("KUBEOPS_K8S_VERSION", "v1.31.4"))
-        print(f"Artifact mirror ready → http://{bind}:{port}/artifacts/ (auth required)")
-    except Exception as e:  # noqa: BLE001
-        print(f"WARNING: artifact prefetch failed: {e}")
     app = create_app()
+    # Prefetch in background so HTTP binds immediately (cold hosts / slow mirrors).
+    k8s_ver = os.environ.get("KUBEOPS_K8S_VERSION", "v1.31.4")
+
+    def _prefetch() -> None:
+        try:
+            ensure_artifacts(k8s_ver)
+            print(f"Artifact mirror ready → http://{bind}:{port}/artifacts/ (auth required)")
+        except Exception as e:  # noqa: BLE001
+            print(f"WARNING: artifact prefetch failed: {e}")
+
+    import threading
+
+    threading.Thread(target=_prefetch, name="kubeops-artifact-prefetch", daemon=True).start()
     print(f"KubeOps Engine Ignition GUI → http://{bind}:{port}/")
     print(f"Auth: {'ENABLED' if tok else 'DISABLED (KUBEOPS_REQUIRE_AUTH=0)'}")
     if tok:
         print("Use Authorization: Bearer $KUBEOPS_API_TOKEN or ?token= for /ign and /artifacts")
     print(f"Join-info API → http://<host>:{port}/api/cluster/join-info")
+    print(f"Artifact prefetch started in background (k8s {k8s_ver})")
     import uvicorn
 
     uvicorn.run(app, host=bind, port=port, log_level="info")

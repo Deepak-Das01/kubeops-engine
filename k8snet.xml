@@ -8,6 +8,7 @@
       <host mac='52:54:00:c1:01:01' name='control01.kubeops.com' ip='192.168.200.100'/>
       <host mac='52:54:00:c1:01:02' name='control02.kubeops.com' ip='192.168.200.110'/>
       <host mac='52:54:00:c1:01:03' name='control03.kubeops.com' ip='192.168.200.120'/>
+      <host mac='52:54:00:c1:01:04' name='worker01.kubeops.com' ip='192.168.200.130'/>
     </dhcp>
   </ip>
 </network>

@@ -200,14 +200,17 @@ ensure_engine_tree() {
   if [[ -d "$RUN_FROM_ENGINE/.git" ]] && [[ -f "$RUN_FROM_ENGINE/install-installer.sh" ]]; then
     ENGINE_DIR="$RUN_FROM_ENGINE"
     log "using existing kubeops-engine at $ENGINE_DIR"
-    return 0
-  fi
-  if [[ -d "$ENGINE_DIR/.git" ]]; then
+  elif [[ -d "$ENGINE_DIR/.git" ]]; then
     log "kubeops-engine already present at $ENGINE_DIR"
-    return 0
+  else
+    log "cloning kubeops-engine → $ENGINE_DIR"
+    git clone "$ENGINE_REPO" "$ENGINE_DIR"
   fi
-  log "cloning kubeops-engine → $ENGINE_DIR"
-  git clone "$ENGINE_REPO" "$ENGINE_DIR"
+  # Keep bootstrap scripts current on re-runs (skip with KUBEOPS_ENGINE_PULL=0)
+  if [[ "${KUBEOPS_ENGINE_PULL:-1}" == "1" ]] && [[ -d "$ENGINE_DIR/.git" ]]; then
+    log "git pull --ff-only in $ENGINE_DIR"
+    git -C "$ENGINE_DIR" pull --ff-only || warn "git pull failed — continuing with existing tree"
+  fi
 }
 
 run_installer_bootstrap() {
@@ -265,6 +268,20 @@ main() {
   ensure_engine_tree
 
   setup_k8snet "$ENGINE_DIR"
+
+  if [[ "${SKIP_HAPROXY_VIP:-0}" != "1" ]]; then
+    log "configuring HAProxy API VIP (skip with SKIP_HAPROXY_VIP=1)"
+    bash "${ENGINE_DIR}/scripts/04-setup-haproxy-vip.sh" || warn "04-setup-haproxy-vip.sh failed"
+  fi
+  if [[ "${SKIP_COREOS_INSTALLER:-0}" != "1" ]]; then
+    log "ensuring coreos-installer (skip with SKIP_COREOS_INSTALLER=1)"
+    bash "${ENGINE_DIR}/scripts/06-install-coreos-installer.sh" || warn "06-install-coreos-installer.sh failed"
+  fi
+  if [[ "${SKIP_FCOS_ISO:-0}" != "1" ]]; then
+    log "ensuring FCOS live ISO (skip with SKIP_FCOS_ISO=1)"
+    bash "${ENGINE_DIR}/scripts/07-fetch-fcos-iso.sh" || warn "07-fetch-fcos-iso.sh failed"
+  fi
+
   run_installer_bootstrap
   print_summary
 }

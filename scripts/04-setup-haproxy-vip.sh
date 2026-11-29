@@ -1,5 +1,6 @@
 #!/bin/bash
 # KubeOps Engine — host HAProxy + API VIP for multi control-plane HA
+# Works on Ubuntu/Debian (apt) and Fedora/RHEL family (dnf/yum).
 # Default lab: VIP 192.168.200.5:6443 → cp1/cp2/cp3 :6443 on virbr-k8s
 set -euo pipefail
 
@@ -15,9 +16,26 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
-apt-get install -y haproxy
+install_haproxy() {
+  if command -v haproxy >/dev/null 2>&1; then
+    echo "haproxy already installed: $(command -v haproxy)"
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -y
+    apt-get install -y haproxy
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y haproxy
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y haproxy
+  else
+    echo "error: need apt-get, dnf, or yum to install haproxy" >&2
+    exit 1
+  fi
+}
+
+install_haproxy
 
 if ! ip -4 addr show dev "$BRIDGE" 2>/dev/null | grep -q "inet ${VIP}/"; then
   ip addr add "${VIP}/${VIP_PREFIX}" dev "$BRIDGE"
