@@ -90,8 +90,6 @@ install_packages_fedora() {
     || $PKG install -y mkisofs 2>/dev/null \
     || $PKG install -y xorriso 2>/dev/null \
     || warn "ISO tools (genisoimage/mkisofs/xorriso) not installed"
-  # bridge-utils is Debian/Ubuntu; ignore if absent on RHEL
-  $PKG install -y bridge-utils 2>/dev/null || true
 }
 
 maybe_prepare_libvirt_disk() {
