@@ -186,10 +186,12 @@ enabled=0
 """
     return f"""    - path: /etc/dnf/dnf.conf
       mode: 0644
+      overwrite: true
       contents:
         source: data:text/plain;base64,{_b64(dnf_conf)}
     - path: /etc/yum.repos.d/kubeops-fedora.repo
       mode: 0644
+      overwrite: true
       contents:
         source: data:text/plain;base64,{_b64(repo)}
 """
@@ -447,6 +449,7 @@ storage:
   files:
     - path: /etc/hostname
       mode: 0644
+      overwrite: true
       contents:
         inline: {hostname}
     - path: /etc/sysctl.d/99-kubernetes.conf

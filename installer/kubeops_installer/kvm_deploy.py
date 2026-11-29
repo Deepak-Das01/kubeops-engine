@@ -560,14 +560,22 @@ def _create_one(vm: VmSpec, network: str, log: list[str]) -> None:
     IMAGES_DIR.mkdir(parents=True, exist_ok=True)
     disk = IMAGES_DIR / f"{vm.vm_name}.qcow2"
     staged_iso = IMAGES_DIR / f"{vm.hostname}.iso"
-    # Stage ISO into libvirt images (permissions / SELinux friendly)
+    # Stage ISO into libvirt images (permissions / SELinux friendly).
+    # Compare size AND mtime — customized FCOS ISOs are often identical in size
+    # across regenerates, so size-only checks reuse a stale Ignition payload.
     if vm.iso_path.is_file():
-        if not staged_iso.exists() or staged_iso.stat().st_size != vm.iso_path.stat().st_size:
+        src = vm.iso_path.stat()
+        need_copy = True
+        if staged_iso.is_file():
+            dst = staged_iso.stat()
+            need_copy = dst.st_size != src.st_size or dst.st_mtime < src.st_mtime
+        if need_copy:
             shutil.copy2(vm.iso_path, staged_iso)
             try:
                 os.chmod(staged_iso, 0o644)
             except OSError:
                 pass
+            log.append(f"staged ISO {staged_iso.name} from {vm.iso_path}")
     else:
         raise KvmDeployError(f"ISO missing: {vm.iso_path}")
 
