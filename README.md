@@ -99,9 +99,10 @@ kubeops-engine/
 │   ├── 01-host-kvm-setup.sh       # Debian/Ubuntu KVM helpers (optional disk)
 │   ├── 02-create-vms.sh
 │   ├── 03-bootstrap-cluster.sh    # Legacy SSH bootstrap
-│   ├── 04-setup-haproxy-vip.sh
+│   ├── 04-setup-haproxy-vip.sh          # Multi-OS HAProxy + API VIP (+ SELinux on RHEL)
 │   ├── 05-setup-installer-service.sh    # Same as install-installer.sh
-│   ├── 06-install-coreos-installer.sh   # Host tool for ISO Creation
+│   ├── 06-install-coreos-installer.sh   # Host tool for ISO Creation (dnf/yum or cargo)
+│   ├── 07-fetch-fcos-iso.sh             # Download FCOS live ISO for ISO Creation
 │   ├── kubeops-installer.service
 │   └── kubeops-installer.env.example
 ├── butane/ / ignition/            # Legacy static configs
@@ -448,9 +449,10 @@ Served at `http://<serve-host>:8787/artifacts/...` (auth required). Writes `chec
 | `scripts/01-host-kvm-setup.sh` | Disk for libvirt images, KVM packages, pool, `k8snet`, install Butane (Ubuntu/debian) |
 | `scripts/02-create-vms.sh` | Example `virt-install` ISO path for legacy Ignition HTTP |
 | `scripts/03-bootstrap-cluster.sh` | **Legacy** SSH-driven kubeadm (superseded by zero-touch Ignition bootstrap) |
-| `scripts/04-setup-haproxy-vip.sh` | Install HAProxy + API VIP `192.168.200.5:6443` → CP `.100/.110/.120` |
+| `scripts/04-setup-haproxy-vip.sh` | Install HAProxy + API VIP `192.168.200.5:6443` → CP `.100/.110/.120` (apt/dnf; SELinux-aware) |
 | `scripts/05-setup-installer-service.sh` | Full installer bootstrap (same as `install-installer.sh`) |
 | `scripts/06-install-coreos-installer.sh` | Install host `coreos-installer` (required for ISO Creation) |
+| `scripts/07-fetch-fcos-iso.sh` | Download FCOS live ISO → `/var/lib/libvirt/images/fedora-coreos-live.iso` |
 | `install-installer.sh` | Repo-root wrapper for §3.2 one-shot |
 
 With auto-bootstrap Ignition, **prefer GUI generate + systemd installer**; `03-bootstrap-cluster.sh` is not required for the zero-touch path. See **§3.2** for `kubeops-install` details.
