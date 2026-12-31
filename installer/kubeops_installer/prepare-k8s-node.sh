@@ -224,47 +224,93 @@ EOF
   echo "pinned Fedora repos to ${mirror}"
 }
 
-# Layer cri-o with timeout + mirror failover (metalink hangs observed in lab).
+# Measure actual metadata transfers on the guest. Reject redirects here:
+# a redirector can choose a different backend for every package.
+probe_fedora_mirror() {
+  local base=$1 release=$2 arch=$3 dir=$4 tree root path result code speed size
+  local slowest=9999999999
+  for tree in "releases/$release/Everything/$arch/os" "updates/$release/Everything/$arch"; do
+    root="$base/$tree"
+    code=$(curl -fsS --connect-timeout 3 --max-time 7 -o "$dir/index" \
+      -w '%{http_code}' "$root/repodata/repomd.xml") || return 1
+    [[ $code == 200 ]] || return 1
+    path=$(sed -nE 's@.*href="(repodata/[a-zA-Z0-9._-]+-primary\.xml\.[a-z0-9]+)".*@\1@p' "$dir/index" | head -n1) || return 1
+    [[ -n $path ]] || return 1
+    result=$(curl -fsS --connect-timeout 3 --max-time 10 --range 0-524287 \
+      --max-filesize 524288 -o /dev/null -w '%{http_code} %{speed_download} %{size_download}' \
+      "$root/$path") || return 1
+    read -r code speed size <<< "$result"
+    [[ $code == 206 && $size == 524288 ]] || return 1
+    speed=${speed%.*}
+    [[ $speed =~ ^[0-9]+$ ]] || return 1
+    if (( speed < slowest )); then slowest=$speed; fi
+  done
+  printf '%s %s\n' "$slowest" "$base"
+}
+
+rank_fedora_mirrors() (
+  local release arch tmp m i=0 seen=""
+  release=$(. /etc/os-release; printf '%s' "$VERSION_ID")
+  arch=$(uname -m)
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  for m in "$@"; do
+    [[ $m == https://* ]] || continue
+    case " $seen " in *" $m "*) continue ;; esac
+    seen="$seen $m"
+    i=$((i+1))
+    mkdir "$tmp/$i"
+    probe_fedora_mirror "$m" "$release" "$arch" "$tmp/$i" >"$tmp/$i/score" &
+  done
+  wait
+  sort -nr "$tmp"/*/score
+)
+
+# Do not cancel another client's transaction before the first install.
 rpm_ostree_layer_crio() {
   local timeout_sec="${KUBEOPS_OSTREE_TIMEOUT_SEC:-600}"
-  local -a mirrors=()
-  local m seen="" attempt=0 rc=0
-
-  if [ -n "${KUBEOPS_FEDORA_MIRROR_BASE:-}" ]; then
-    mirrors+=("${KUBEOPS_FEDORA_MIRROR_BASE%/}")
-  fi
-  mirrors+=(
+  local KUBEOPS_FEDORA_MIRROR_BASE="${KUBEOPS_FEDORA_MIRROR_BASE:-}"
+  local m speed seen="" attempt=0 rc
+  local -a candidates=(
+    "${KUBEOPS_FEDORA_MIRROR_BASE%/}"
+    "https://mirror.twds.com.tw/fedora/fedora/linux"
+    "https://mirror.fcix.net/fedora/linux"
+    "https://mirror.math.princeton.edu/pub/fedora/linux"
     "https://mirrors.kernel.org/fedora"
-    "https://download.fedoraproject.org/pub/fedora/linux"
-  )
-
+  ) mirrors=()
+  kubeops_progress preparing 25 "Testing Fedora release and updates mirrors"
+  while read -r speed m; do
+    echo "Fedora mirror $m: $speed bytes/s (slower repository)"
+    mirrors+=("$m")
+  done < <(rank_fedora_mirrors "${candidates[@]}")
+  # Keep a fallback for networks that block range requests or direct mirrors.
+  mirrors+=("${candidates[0]}" "https://download.fedoraproject.org/pub/fedora/linux" "${candidates[@]:1}")
   for m in "${mirrors[@]}"; do
-    case " ${seen} " in
-      *" ${m} "*) continue ;;
-    esac
-    seen="${seen} ${m}"
+    [[ -n $m ]] || continue
+    case " $seen " in *" $m "*) continue ;; esac
+    seen="$seen $m"
     attempt=$((attempt + 1))
     pin_fedora_repos "$m"
-    kubeops_progress preparing 25 \
-      "rpm-ostree install cri-o (attempt ${attempt}, timeout ${timeout_sec}s)"
-    echo "rpm-ostree install via ${m} (attempt ${attempt}, timeout ${timeout_sec}s)"
-    rpm-ostree cancel >/dev/null 2>&1 || true
+    kubeops_progress preparing 25 "Installing CRI-O from $m (attempt $attempt)"
+    echo "rpm-ostree install via $m (attempt $attempt, timeout ${timeout_sec}s)"
     rc=0
-    if command -v timeout >/dev/null 2>&1; then
-      timeout "${timeout_sec}" rpm-ostree install -y cri-o cri-tools conntrack-tools || rc=$?
-    else
-      rpm-ostree install -y cri-o cri-tools conntrack-tools || rc=$?
-    fi
-    if [ "$rc" -eq 0 ]; then
-      echo "rpm-ostree install succeeded via ${m}"
+    timeout -k 15s "$timeout_sec" rpm-ostree install -y cri-o cri-tools conntrack-tools || rc=$?
+    if (( rc == 0 )); then
+      echo "rpm-ostree install succeeded via $m"
       return 0
     fi
-    echo "rpm-ostree install failed/timed out (rc=${rc}) via ${m}"
-    rpm-ostree cancel >/dev/null 2>&1 || true
-    sleep $((attempt * 5))
+    echo "rpm-ostree install failed/timed out (rc=$rc) via $m"
+    if (( rc == 124 || rc == 137 )); then
+      if ! timeout -k 5s 20s rpm-ostree cancel; then
+        echo "Cancellation failed, checking for our pending CRI-O transaction"
+        if timeout 10s rpm-ostree status | grep -F 'Transaction: install -y cri-o cri-tools conntrack-tools'; then
+          timeout -k 5s 90s systemctl restart rpm-ostreed.service || echo "Daemon restart did not complete in time"
+        fi
+      fi
+    fi
+    sleep 5
   done
-  kubeops_progress failed 0 \
-    "rpm-ostree install cri-o failed after ${attempt} mirror attempt(s)"
+  kubeops_progress failed 0 "CRI-O installation failed after $attempt mirror attempts"
   return 1
 }
 

@@ -44,7 +44,7 @@ def _run(cmd: list[str], *, check: bool = True, capture: bool = False) -> subpro
 
 def _require_root() -> None:
     if os.geteuid() != 0:
-        print("error: run as root (sudo kubeops-install ...)", file=sys.stderr)
+        print("error: run as root (sudo /usr/local/bin/kubeops-install ...)", file=sys.stderr)
         raise SystemExit(1)
 
 
@@ -150,9 +150,14 @@ def cmd_install(_args: argparse.Namespace) -> int:
     _run(["systemctl", "daemon-reload"])
     _run(["systemctl", "enable", UNIT_NAME])
     _run(["systemctl", "restart", UNIT_NAME])
-    print(f"installed and started {UNIT_NAME}")
-    time.sleep(2)
-    return cmd_status(_args)
+    env = _load_env_file(ENV_FILE)
+    port = int(env.get("KUBEOPS_PORT") or "8787")
+    for _ in range(15):
+        time.sleep(1)
+        if _health(port, env.get("KUBEOPS_API_TOKEN", "")):
+            return cmd_status(_args)
+    print(f"error: installer health check failed. Inspect journalctl -u {UNIT_NAME} -n 30", file=sys.stderr)
+    return 1
 
 
 def cmd_start(_args: argparse.Namespace) -> int:
@@ -281,7 +286,11 @@ def _health(port: int, token: str) -> dict | None:
 
 
 def cmd_status(_args: argparse.Namespace) -> int:
-    env = _load_env_file(ENV_FILE)
+    try:
+        env = _load_env_file(ENV_FILE)
+    except PermissionError:
+        print("Run sudo /usr/local/bin/kubeops-install status to read the protected configuration.", file=sys.stderr)
+        return 1
     port = int(env.get("KUBEOPS_PORT") or os.environ.get("KUBEOPS_PORT") or "8787")
     bind = env.get("KUBEOPS_BIND") or os.environ.get("KUBEOPS_BIND") or "0.0.0.0"
     token = env.get("KUBEOPS_API_TOKEN") or os.environ.get("KUBEOPS_API_TOKEN") or ""

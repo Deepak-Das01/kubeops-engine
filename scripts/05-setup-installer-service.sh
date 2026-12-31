@@ -9,7 +9,25 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-INSTALLER_DIR="${ROOT}/installer"
+# systemd cannot follow user_home_t venv symlinks on enforcing hosts.
+# Only stage application files. Keep secrets, artifacts and outputs in place.
+RUNTIME=/opt/kubeops-engine
+if [[ "$(realpath "$ROOT")" != "$RUNTIME" ]]; then
+  echo "==> staging installer in $RUNTIME"
+  for dir in "$RUNTIME" "$RUNTIME/installer" "$RUNTIME/installer/kubeops_installer" "$RUNTIME/installer/static"; do
+    if [[ -L "$dir" || ( -e "$dir" && "$(stat -c %u "$dir")" != 0 ) ]]; then
+      echo "error: require a root-owned directory at $dir (no symlinks)" >&2
+      exit 1
+    fi
+    install -d -m 0755 "$dir"
+  done
+  install -m 0644 "$ROOT"/{VERSION,README.md} "$RUNTIME/"
+  install -m 0644 "$ROOT"/installer/{requirements.txt,pyproject.toml} "$RUNTIME/installer/"
+  install -m 0644 "$ROOT"/installer/kubeops_installer/*.py "$RUNTIME/installer/kubeops_installer/"
+  install -m 0755 "$ROOT"/installer/kubeops_installer/*.sh "$RUNTIME/installer/kubeops_installer/"
+  install -m 0644 "$ROOT"/installer/static/*.{js,html,css} "$RUNTIME/installer/static/"
+fi
+INSTALLER_DIR="$RUNTIME/installer"
 VENV="${INSTALLER_DIR}/.venv"
 VENV_PY="${VENV}/bin/python"
 VENV_PIP="${VENV}/bin/pip"
@@ -49,6 +67,11 @@ fi
 "${VENV_PIP}" install -U pip setuptools wheel
 "${VENV_PIP}" install -e "${INSTALLER_DIR}"
 
+if command -v restorecon >/dev/null; then
+  restorecon "$RUNTIME" "$INSTALLER_DIR"
+  restorecon -R "$VENV" "$INSTALLER_DIR/kubeops_installer" "$INSTALLER_DIR/static"
+fi
+
 echo "==> linking CLIs into /usr/local/bin"
 ln -sfn "${VENV}/bin/kubeops-install" /usr/local/bin/kubeops-install
 ln -sfn "${VENV}/bin/kubeops-ignition" /usr/local/bin/kubeops-ignition
@@ -60,7 +83,7 @@ export KUBEOPS_API_TOKEN="${KUBEOPS_API_TOKEN:-}"
 
 echo
 echo "==> done"
-echo "  kubeops-install status"
+echo "  sudo /usr/local/bin/kubeops-install status"
 echo "  kubeops-install version"
 echo "  GUI: http://127.0.0.1:8787/   (token in /etc/kubeops/installer.env)"
 echo "  logs: journalctl -u kubeops-installer -f"

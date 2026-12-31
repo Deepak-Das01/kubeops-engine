@@ -1,6 +1,6 @@
 # KubeOps Engine
 
-**Product version:** **1.2.7** (stable)  
+**Product version:** **1.2.8** (stable)
 **Product type:** Zero-touch Kubernetes lab platform for KVM + Fedora CoreOS (production-auth hardened)  
 **Repository:** [Deepak-Das01/kubeops-engine](https://github.com/Deepak-Das01/kubeops-engine)
 
@@ -65,7 +65,7 @@ kubeops-engine/
 ├── install-installer.sh           # One-shot host installer bootstrap (venv + systemd)
 ├── k8snet.xml                     # Libvirt NAT network definition
 ├── installer/                     # Product core: GUI + CLI + API + scripts embedded in Ignition
-│   ├── pyproject.toml             # Package kubeops-installer 1.2.7
+│   ├── pyproject.toml             # Package kubeops-installer 1.2.8
 │   │                              #   entrypoints: kubeops-ignition · kubeops-install
 │   ├── requirements.txt
 │   ├── static/                    # Web UI
@@ -114,7 +114,7 @@ kubeops-engine/
 
 | Item | Detail |
 |------|--------|
-| Package | `kubeops-installer` **1.2.7** |
+| Package | `kubeops-installer` **1.2.8** |
 | Preferred start | **`scripts/prerequisites.sh`** (multi-OS) then **systemd** `kubeops-installer.service` via `kubeops-install` |
 | Manual start | `python -m kubeops_installer` or `kubeops-ignition serve` |
 | Bind / port | `KUBEOPS_BIND` (default `0.0.0.0`) · `KUBEOPS_PORT` (default **8787**) |
@@ -165,9 +165,9 @@ Controls the **host** installer systemd service (not guest nodes).
 | `kubeops-install uninstall` | yes | Stop/disable and remove `kubeops-installer.service` (optional `--purge` deletes env/token) |
 | `kubeops-install start` | yes | `systemctl start kubeops-installer` |
 | `kubeops-install stop` | yes | `systemctl stop kubeops-installer` |
-| `kubeops-install status` | no | Unit state, PID, bind, HTTP `/api/health`, artifacts, progress |
+| `sudo /usr/local/bin/kubeops-install status` | yes | Unit state, PID, bind, HTTP `/api/health`, artifacts, progress |
 | `kubeops-install restart` | root | Reinstall package into venv, refresh unit, restart — aligns running API with on-disk configs |
-| `kubeops-install version` | no | Print package version (`1.2.7`) |
+| `kubeops-install version` | no | Print package version (`1.2.8`) |
 
 **New host (Ubuntu/Debian or Fedora/RHEL) — preferred one-shot:**
 
@@ -198,19 +198,19 @@ sudo /root/kubeops-engine/install-installer.sh
 
 What the installer one-shot does:
 
-1. Creates/updates `installer/.venv`
+1. Stages the application under `/opt/kubeops-engine` and creates or updates its `installer/.venv`. Run this script again after pulling updates.
 2. `pip install -e ./installer`
 3. Symlinks `kubeops-install` and `kubeops-ignition` → `/usr/local/bin/`
 4. Runs `kubeops-install install` (unit + env + start on `:8787`)
 
 ```bash
-kubeops-install status
+sudo /usr/local/bin/kubeops-install status
 kubeops-install version
-sudo kubeops-install stop
-sudo kubeops-install start
-sudo kubeops-install restart   # reinstall package + refresh unit + restart (align configs)
-sudo kubeops-install uninstall          # remove systemd service (keeps installer.env)
-sudo kubeops-install uninstall --purge  # also delete /etc/kubeops/installer.env
+sudo /usr/local/bin/kubeops-install stop
+sudo /usr/local/bin/kubeops-install start
+sudo /usr/local/bin/kubeops-install restart   # reinstall package + refresh unit + restart (align configs)
+sudo /usr/local/bin/kubeops-install uninstall          # remove systemd service (keeps installer.env)
+sudo /usr/local/bin/kubeops-install uninstall --purge  # also delete /etc/kubeops/installer.env
 journalctl -u kubeops-installer -f
 # token / bind / port:
 sudo cat /etc/kubeops/installer.env
@@ -555,7 +555,7 @@ After generate, the UI **Monitor Host** panel lists each CP as `pending`. The in
 
 **Platform phase (Monitor Host):** only the **primary** waits for `/var/lib/kubeops-platform-installed` before `ready 100%`. **Secondaries** preload images (`/var/lib/kubeops-platform-images-loaded`) and go to `ready` when the node is Ready — they do not wait for the primary install marker (avoids stuck `platform 90%` / `platform:off`).
 
-API (auth required): `GET|DELETE /api/cluster/progress`, `PUT|POST /api/cluster/nodes/{hostname}/progress`. Keep `:8787` up for the whole window (`kubeops-install status` / `sudo kubeops-install restart` to verify).
+API (auth required): `GET|DELETE /api/cluster/progress`, `PUT|POST /api/cluster/nodes/{hostname}/progress`. Keep `:8787` up for the whole window (`sudo /usr/local/bin/kubeops-install status` / `sudo /usr/local/bin/kubeops-install restart` to verify).
 
 ---
 
@@ -699,7 +699,7 @@ sudo ./scripts/04-setup-haproxy-vip.sh       # VIP .5 + HAProxy → .100/.110/.1
 ### 7.2 Verify installer service
 
 ```bash
-kubeops-install status
+sudo /usr/local/bin/kubeops-install status
 kubeops-install version
 # GUI: http://192.168.200.1:8787/  (or http://127.0.0.1:8787/)
 # Token: sudo grep KUBEOPS_API_TOKEN /etc/kubeops/installer.env
@@ -708,12 +708,12 @@ kubeops-install version
 Day-2 control:
 
 ```bash
-sudo kubeops-install start
-sudo kubeops-install stop
-sudo kubeops-install restart
-sudo kubeops-install uninstall          # remove service (keeps env)
-sudo kubeops-install uninstall --purge  # also delete installer.env
-kubeops-install status
+sudo /usr/local/bin/kubeops-install start
+sudo /usr/local/bin/kubeops-install stop
+sudo /usr/local/bin/kubeops-install restart
+sudo /usr/local/bin/kubeops-install uninstall          # remove service (keeps env)
+sudo /usr/local/bin/kubeops-install uninstall --purge  # also delete installer.env
+sudo /usr/local/bin/kubeops-install status
 journalctl -u kubeops-installer -f
 ```
 
@@ -884,8 +884,8 @@ Guest `cluster.env` keys include:
 | Butane document | variant `fcos` · version `1.5.0` |
 | Pause image | `registry.k8s.io/pause:3.10` |
 | Python | ≥ 3.10 |
-| Installer package | **1.2.7** (stable) |
-| FastAPI app | **1.2.7** |
+| Installer package | **1.2.8** (stable) |
+| FastAPI app | **1.2.8** |
 
 ---
 
@@ -893,7 +893,7 @@ Guest `cluster.env` keys include:
 
 | Marker / check | Meaning |
 |----------------|---------|
-| `kubeops-install status` | Host installer unit + HTTP health |
+| `sudo /usr/local/bin/kubeops-install status` | Host installer unit + HTTP health |
 | `systemctl is-active kubeops-installer` | Installer service up |
 | `systemctl is-active haproxy kubeops-api-vip` | VIP + LB up |
 | `/var/lib/k8s-node-prepared` | Guest prepare succeeded |
@@ -907,7 +907,7 @@ Guest `cluster.env` keys include:
 | `GET /api/cluster/join-info` | Credentials published (404 until primary finishes) |
 
 ```bash
-kubeops-install status
+sudo /usr/local/bin/kubeops-install status
 systemctl is-active haproxy kubeops-api-vip
 ip -4 addr show virbr-k8s | grep 192.168.200.5
 ss -lntp | grep -E '8787|6443'
@@ -975,7 +975,15 @@ Treat generate output, API token, and join-info as **cluster secrets** for the i
 
 ## 15. License / project status
 
-Stable release **1.2.7** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation**, **KVM Deployer** (lab network + VM lifecycle), **platform version pick**, Monitor Host **kubeconfig download/save**, HAProxy VIP helpers, and **systemd-only** CP progress. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+Stable release **1.2.8** — automated FCOS + kubeadm HA labs with production-oriented installer auth, artifact pinning, **systemd host installer**, **Ignition-embedded ISO Creation**, **KVM Deployer** (lab network + VM lifecycle), **platform version pick**, Monitor Host **kubeconfig download/save**, HAProxy VIP helpers, and **systemd-only** CP progress. The Ignition / customized-ISO zero-touch path is the primary supported workflow; legacy `scripts/03-bootstrap-cluster.sh` and static `butane/`/`ignition/` remain for reference.
+
+### 1.2.8 highlights
+
+- Install from a home checkout into a root-owned runtime under `/opt/kubeops-engine`. Verify HTTP health before reporting success.
+- Benchmark Fedora release and update mirrors on the guest and bound cancellation time.
+- Preserve the primary control plane across bootstrap retries and refresh the controller-manager manifest on CoreOS.
+
+See [upgrade instructions and verification](docs/RELEASE-1.2.8.md).
 
 ### 1.2.7 highlights
 

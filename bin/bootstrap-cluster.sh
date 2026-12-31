@@ -172,10 +172,11 @@ patch_flexvolume() {
   mkdir -p "$FLEX_NEW"
   local f=/etc/kubernetes/manifests/kube-controller-manager.yaml
   if [ -f "$f" ] && grep -q "$FLEX_OLD" "$f" 2>/dev/null; then
-    cp -a "$f" /tmp/kube-cm.yaml
-    sed "s#${FLEX_OLD}#${FLEX_NEW}#g" /tmp/kube-cm.yaml > /tmp/kube-cm.yaml.new
-    mv /tmp/kube-cm.yaml.new "$f"
-    rm -f /tmp/kube-cm.yaml
+    # Keep the manifest on its original filesystem and refresh the static pod.
+    sed -i "s#${FLEX_OLD}#${FLEX_NEW}#g" "$f"
+    chmod 600 "$f"
+    if command -v restorecon >/dev/null; then restorecon "$f"; fi
+    systemctl restart kubelet
     echo "patched flexvolume path in controller-manager"
   fi
 }
@@ -480,7 +481,7 @@ pull_images() {
 }
 
 bootstrap_primary() {
-  local ip endpoint attempt
+  local ip endpoint
   ip=$(detect_ip)
   endpoint="${KUBEOPS_CONTROL_PLANE_ENDPOINT}"
   if [ -z "$endpoint" ]; then
@@ -491,42 +492,36 @@ bootstrap_primary() {
 
   mkdir -p /var/lib/kubelet/volumeplugins /root/.kube
   clear_crio_default_cni0
-  pull_images
+  if [ -s /etc/kubernetes/admin.conf ] && [ -s /etc/kubernetes/manifests/kube-apiserver.yaml ]; then
+    echo "Resuming primary bootstrap without resetting the existing control plane"
+  elif [ -e /etc/kubernetes/admin.conf ] || [ -e /etc/kubernetes/manifests/kube-apiserver.yaml ] || [ -d /var/lib/etcd/member ]; then
+    kubeops_progress failed 0 "Incomplete control plane detected, preserving existing data"
+    return 1
+  else
+    pull_images
 
-  local init_args=(
-    init
-    --kubernetes-version="$KUBEOPS_K8S_VERSION"
-    --control-plane-endpoint="$endpoint"
-    --apiserver-advertise-address="$ip"
-    --pod-network-cidr="$KUBEOPS_POD_CIDR"
-    --cri-socket="$KUBEOPS_CRI_SOCKET"
-    --upload-certs
-  )
-  if [ -n "$KUBEOPS_BOOTSTRAP_TOKEN" ]; then
-    init_args+=(--token="$KUBEOPS_BOOTSTRAP_TOKEN" --token-ttl="${KUBEOPS_BOOTSTRAP_TOKEN_TTL:-24h}")
-  fi
-  if [ -n "$KUBEOPS_CERTIFICATE_KEY" ]; then
-    init_args+=(--certificate-key="$KUBEOPS_CERTIFICATE_KEY")
-  fi
-
-  for attempt in 1 2 3 4 5; do
-    wait_crio
-    if kubeadm "${init_args[@]}"; then
-      break
+    local init_args=(
+      init
+      --kubernetes-version="$KUBEOPS_K8S_VERSION"
+      --control-plane-endpoint="$endpoint"
+      --apiserver-advertise-address="$ip"
+      --pod-network-cidr="$KUBEOPS_POD_CIDR"
+      --cri-socket="$KUBEOPS_CRI_SOCKET"
+      --upload-certs
+    )
+    if [ -n "$KUBEOPS_BOOTSTRAP_TOKEN" ]; then
+      init_args+=(--token="$KUBEOPS_BOOTSTRAP_TOKEN" --token-ttl="${KUBEOPS_BOOTSTRAP_TOKEN_TTL:-24h}")
     fi
-    echo "kubeadm init failed ($attempt) — reset and retry"
-    kubeops_progress init $((55 + attempt)) "kubeadm init retry ${attempt}"
-    kubeadm reset -f >/dev/null 2>&1 || true
-    rm -rf /etc/cni/net.d/* /var/lib/etcd/* 2>/dev/null || true
-    clear_crio_default_cni0
-    mkdir -p /var/lib/kubelet/volumeplugins
-    sleep $((attempt * 5))
-    if [ "$attempt" = "5" ]; then
-      echo "kubeadm init exhausted retries"
-      kubeops_progress failed 0 "kubeadm init exhausted retries"
+    if [ -n "$KUBEOPS_CERTIFICATE_KEY" ]; then
+      init_args+=(--certificate-key="$KUBEOPS_CERTIFICATE_KEY")
+    fi
+
+    wait_crio
+    if ! kubeadm "${init_args[@]}"; then
+      kubeops_progress failed 0 "kubeadm init failed, preserving existing data"
       return 1
     fi
-  done
+  fi
 
   patch_flexvolume
   mkdir -p /var/lib/kubelet/volumeplugins

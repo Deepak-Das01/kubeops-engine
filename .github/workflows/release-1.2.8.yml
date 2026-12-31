@@ -1,0 +1,25 @@
+name: Publish KubeOps Engine 1.2.8
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Deepak-Das01/kubeops-engine' && github.event.before == '9b65dfd759d4acbb713a53313d01751b4c82eee2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish the tested commit with its release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          content() {
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$1?ref=$GITHUB_SHA"
+          }
+          test "$(content VERSION)" = "1.2.8"
+          content docs/RELEASE-1.2.8.md > notes.md
+          test -s notes.md
+          gh release create v1.2.8 -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "KubeOps Engine 1.2.8" --notes-file notes.md

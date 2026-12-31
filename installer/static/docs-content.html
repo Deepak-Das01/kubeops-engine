@@ -1,7 +1,7 @@
 <article class="docs">
   <header class="docs-hero">
     <h1>KubeOps Engine — Product Documentation</h1>
-    <p class="docs-meta">Version <strong>1.2.7</strong> (stable) · Enterprise operations reference · Ignition + ISO Creation · systemd installer · systemd-only CP telemetry</p>
+    <p class="docs-meta">Version <strong>1.2.8</strong> (stable) · Enterprise operations reference · Ignition + ISO Creation · systemd installer · systemd-only CP telemetry</p>
   </header>
 
   <nav class="docs-toc" aria-label="Documentation contents">
@@ -49,7 +49,7 @@
         <tr><td>Default Kubernetes</td><td>v1.31.4 (configurable)</td></tr>
         <tr><td>Install method</td><td>(A) live ISO + <code>coreos.inst.ignition_url</code> · (B) customized ISO with embedded Ignition + <strong>auto disk pick</strong></td></tr>
         <tr><td>HA</td><td>Shared control-plane endpoint (host HAProxy VIP) + join-info API</td></tr>
-        <tr><td>Installer package</td><td><code>kubeops-installer</code> 1.2.7</td></tr>
+        <tr><td>Installer package</td><td><code>kubeops-installer</code> 1.2.8</td></tr>
       </tbody>
     </table>
     <h3>Design goals</h3>
@@ -138,7 +138,7 @@ FCOS guests
 sudo ./scripts/prerequisites.sh
 # Alias: sudo ./scripts/prerequiets.sh
 sudo ./scripts/04-setup-haproxy-vip.sh
-kubeops-install status</pre>
+sudo /usr/local/bin/kubeops-install status</pre>
     <p><code>prerequisites.sh</code> auto-detects OS family and runs the matching package manager (<code>apt-get</code> or <code>dnf</code>/<code>yum</code>), enables <code>libvirtd</code>, installs Go + Butane when needed, clones <code>kubeops-platform</code>, defines <code>k8snet</code>, then runs <code>install-installer.sh</code>.</p>
     <table>
       <thead><tr><th>Env var</th><th>Default</th><th>Purpose</th></tr></thead>
@@ -172,8 +172,8 @@ kubeops-install status</pre>
         <tr><td><code>kubeops-install start</code></td><td>yes</td><td><code>systemctl start kubeops-installer</code></td></tr>
         <tr><td><code>kubeops-install stop</code></td><td>yes</td><td><code>systemctl stop kubeops-installer</code></td></tr>
         <tr><td><code>kubeops-install restart</code></td><td>yes</td><td>Reinstall package into venv, refresh unit, restart — aligns running API with on-disk configs</td></tr>
-        <tr><td><code>kubeops-install status</code></td><td>no</td><td>Unit, PID, bind, HTTP health, artifacts, progress counts</td></tr>
-        <tr><td><code>kubeops-install version</code></td><td>no</td><td>Prints <code>kubeops-install 1.2.7</code></td></tr>
+        <tr><td><code>sudo /usr/local/bin/kubeops-install status</code></td><td>yes</td><td>Unit, PID, bind, HTTP health, artifacts, progress counts</td></tr>
+        <tr><td><code>kubeops-install version</code></td><td>no</td><td>Prints <code>kubeops-install 1.2.8</code></td></tr>
       </tbody>
     </table>
     <p>Env file: <code>/etc/kubeops/installer.env</code> (<code>chmod 600</code>) — <code>KUBEOPS_PORT</code>, <code>KUBEOPS_BIND</code>, <code>KUBEOPS_API_TOKEN</code>, <code>KUBEOPS_REQUIRE_AUTH</code>.</p>
@@ -419,7 +419,7 @@ failed (sticky until cleared / recovery)</pre>
     <table>
       <thead><tr><th>Step</th><th>Detail</th></tr></thead>
       <tbody>
-        <tr><td>Packages</td><td>rpm-ostree: cri-o, cri-tools, conntrack-tools — pinned Fedora <code>baseurl</code> mirrors (no metalink); timeout + mirror failover via <code>KUBEOPS_FEDORA_MIRROR_BASE</code> / <code>KUBEOPS_OSTREE_TIMEOUT_SEC</code></td></tr>
+        <tr><td>Packages</td><td>rpm-ostree: cri-o, cri-tools, conntrack-tools — ranked Fedora release and update mirrors (no metalink); timeout + mirror failover via <code>KUBEOPS_FEDORA_MIRROR_BASE</code> / <code>KUBEOPS_OSTREE_TIMEOUT_SEC</code></td></tr>
         <tr><td>Binaries</td><td>Mirror first (auth + checksum) else dl.k8s.io</td></tr>
         <tr><td>CNI plugins</td><td>Extract to <code>/opt/cni/bin</code></td></tr>
         <tr><td>crictl</td><td>Install if missing</td></tr>
@@ -489,7 +489,7 @@ failed (sticky until cleared / recovery)</pre>
         <tr><td><code>KUBEOPS_COREOS_INSTALLER</code></td><td>PATH /usr/local/bin</td><td>Override coreos-installer binary</td></tr>
         <tr><td><code>KUBEOPS_PLATFORM_ROOT</code></td><td>sibling clone</td><td>Path to kubeops-platform for bundling</td></tr>
         <tr><td><code>KUBEOPS_SSH_IDENTITY</code></td><td><code>ssh/id_ed25519</code> → <code>~/.ssh/id_ed25519</code></td><td>Private key for kubeconfig fetch / save-host (falls back to host default key)</td></tr>
-        <tr><td><code>KUBEOPS_FEDORA_MIRROR_BASE</code></td><td><code>https://mirrors.kernel.org/fedora</code></td><td>Pinned Fedora rpm-md root baked into Ignition + <code>cluster.env</code> (must contain <code>releases/</code> and <code>updates/</code>)</td></tr>
+        <tr><td><code>KUBEOPS_FEDORA_MIRROR_BASE</code></td><td><code>https://mirrors.kernel.org/fedora</code></td><td>Fedora probe candidate and fallback baked into Ignition + <code>cluster.env</code> (must contain <code>releases/</code> and <code>updates/</code>)</td></tr>
         <tr><td><code>KUBEOPS_LAB_NETWORK</code></td><td><code>/etc/kubeops/lab-network.json</code></td><td>Persisted lab network model</td></tr>
         <tr><td><code>KUBEOPS_KVM_STATE</code></td><td><code>/var/lib/kubeops/kvm-deploy.json</code></td><td>KVM deploy status store</td></tr>
       </tbody>
@@ -503,7 +503,7 @@ failed (sticky until cleared / recovery)</pre>
     <table>
       <thead><tr><th>Component</th><th>Version</th></tr></thead>
       <tbody>
-        <tr><td>KubeOps Engine / installer</td><td>1.2.7 stable</td></tr>
+        <tr><td>KubeOps Engine / installer</td><td>1.2.8 stable</td></tr>
         <tr><td>Kubernetes (default)</td><td>v1.31.4</td></tr>
         <tr><td>CNI plugins</td><td>v1.6.0</td></tr>
         <tr><td>crictl</td><td>v1.31.1</td></tr>
@@ -519,7 +519,7 @@ failed (sticky until cleared / recovery)</pre>
 
   <section id="doc-ops">
     <h2>20. Operations &amp; verification</h2>
-    <pre class="docs-pre">kubeops-install status
+    <pre class="docs-pre">sudo /usr/local/bin/kubeops-install status
 systemctl is-active kubeops-installer haproxy kubeops-api-vip
 ip -4 addr show virbr-k8s | grep 192.168.200.5
 curl -s http://127.0.0.1:8787/api/health | jq
@@ -564,7 +564,7 @@ sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -u kubeops-telemetry -f
     <table>
       <thead><tr><th>Symptom</th><th>Likely cause</th><th>Action</th></tr></thead>
       <tbody>
-        <tr><td>Installer not on :8787</td><td>Unit down / port busy</td><td><code>kubeops-install status</code>; <code>journalctl -u kubeops-installer -xe</code></td></tr>
+        <tr><td>Installer not on :8787</td><td>Unit down / port busy</td><td><code>sudo /usr/local/bin/kubeops-install status</code>; <code>journalctl -u kubeops-installer -xe</code></td></tr>
         <tr><td>HAProxy cannot bind VIP</td><td>VIP missing on bridge</td><td>Re-run <code>04-setup-haproxy-vip.sh</code>; check <code>kubeops-api-vip</code></td></tr>
         <tr><td><code>iso build</code> fails: tool missing</td><td>No coreos-installer</td><td><code>sudo ./scripts/06-install-coreos-installer.sh</code></td></tr>
         <tr><td>ISO install loops / reinstalls</td><td>CD still first in boot order</td><td>Eject ISO after first install; boot from disk</td></tr>
@@ -601,8 +601,8 @@ sudo journalctl -u prepare-k8s-node -u kubeops-bootstrap -u kubeops-telemetry -f
 sudo ./scripts/prerequisites.sh
 sudo ./scripts/04-setup-haproxy-vip.sh
 sudo ./scripts/06-install-coreos-installer.sh
-kubeops-install status
-sudo kubeops-install restart
+sudo /usr/local/bin/kubeops-install status
+sudo /usr/local/bin/kubeops-install restart
 kubeops-install version</pre>
     <h3>24.2 Generate HA cluster</h3>
     <pre class="docs-pre">TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
@@ -645,6 +645,6 @@ kubectl get pods -A
 curl -sk https://192.168.200.5:6443/readyz
 TOKEN=$(sudo grep '^KUBEOPS_API_TOKEN=' /etc/kubeops/installer.env | cut -d= -f2-)
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/cluster/progress | jq</pre>
-    <p class="docs-end">End of KubeOps Engine 1.2.7 product documentation. For narrative README and architecture audit, see the repository <code>README.md</code> and <code>docs/</code> folder on the host.</p>
+    <p class="docs-end">End of KubeOps Engine 1.2.8 product documentation. For narrative README and architecture audit, see the repository <code>README.md</code> and <code>docs/</code> folder on the host.</p>
   </section>
 </article>
